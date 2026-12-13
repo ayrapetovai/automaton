@@ -410,13 +410,18 @@ Stage A — GFM tables (no new dependency):
 
 Stage B — syntax highlighting (new dependency: syntect, trimmed features):
 
-- `OnceLock` one-time init of `SyntaxSet::load_defaults_newlines()` +
-  `ThemeSet::load_defaults()`; the custom theme (decision 4) is used instead
-  of the loaded set.
+- `OnceLock` one-time init of `SyntaxSet::load_defaults_newlines()`; the
+  custom theme (decision 4) is built in the source, so no bundled themes
+  are loaded and the `default-themes` feature is dropped (final features:
+  `default-syntaxes`, `regex-fancy`).
 - Language resolution: fence info string (`Tag::CodeBlock(CodeBlockKind::
   Fenced(info))`) → `find_syntax_by_token`/`find_syntax_by_extension`
-  (aliases `rs`/`sh`/`py` …); unknown or empty → `PlainTextSyntax` (today's
-  rendering).
+  (aliases `rs`/`sh`/`py` …; `main.rs` → `rs`); unknown or empty → no
+  highlighter (today's plain rendering).
+- syntect's line-based parsing needs each line fed **with** its trailing
+  newline (a `#`-comment's pop rule needs it), else the comment context
+  leaks into the following lines — the renderer appends `\n` and strips
+  it from the regions again.
 - Segment model grows a color: `segs: Vec<(u8, String)>` →
   `Seg { bits, fg: Option<Rgb>, text }`; `serialize` appends the fg SGR;
   `wrap_segs` carries it across hard splits (it already carries per-segment
