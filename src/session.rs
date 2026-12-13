@@ -47,3 +47,66 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_with_the_base_prompt() {
+        let session = Session::new();
+        assert!(matches!(&session.messages()[0], Message::System { content } if content == BASE_PROMPT));
+        assert_eq!(session.messages().len(), 1);
+    }
+
+    #[test]
+    fn push_appends_messages() {
+        let mut session = Session::new();
+        session.push(Message::User {
+            content: "hello".to_string(),
+        });
+        assert_eq!(session.messages().len(), 2);
+        assert!(matches!(&session.messages()[1], Message::User { content } if content == "hello"));
+    }
+
+    #[test]
+    fn replace_swaps_the_whole_history() {
+        let mut session = Session::new();
+        session.push(Message::User {
+            content: "old".to_string(),
+        });
+        let checkpoint = vec![
+            Message::System {
+                content: "checkpoint".to_string(),
+            },
+            Message::User {
+                content: "kept".to_string(),
+            },
+        ];
+        session.replace(checkpoint);
+        assert_eq!(session.messages().len(), 2);
+        assert!(matches!(&session.messages()[0], Message::System { content } if content == "checkpoint"));
+    }
+
+    #[test]
+    fn update_system_replaces_the_first_message_in_place() {
+        let mut session = Session::new();
+        session.push(Message::User {
+            content: "hello".to_string(),
+        });
+        session.update_system("tactic context");
+        // The user message survives; only the system slot changed.
+        assert_eq!(session.messages().len(), 2);
+        assert!(matches!(&session.messages()[0], Message::System { content } if content == "tactic context"));
+        assert!(matches!(&session.messages()[1], Message::User { content } if content == "hello"));
+    }
+
+    #[test]
+    fn update_system_on_an_empty_history_is_a_no_op() {
+        let mut session = Session::new();
+        // Simulate a history without a system message.
+        session.replace(Vec::new());
+        session.update_system("nothing to replace");
+        assert!(session.messages().is_empty());
+    }
+}

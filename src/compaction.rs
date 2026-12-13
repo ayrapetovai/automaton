@@ -60,7 +60,7 @@ fn ceiling(context_window: usize) -> usize {
     context_window.saturating_sub(buffer)
 }
 
-/// Whether the history has reached the ceiling (the auto trigger).
+/// Whether the history strictly exceeds the ceiling (the auto trigger).
 fn should_compact(messages: &[Message], context_window: usize) -> bool {
     estimate_history_tokens(messages) > ceiling(context_window)
 }
@@ -317,6 +317,18 @@ mod tests {
         assert!(!should_compact(&small, 128_000));
         let big = vec![user("x".repeat(500_000))]; // ≈125k tokens > 108.8k ceiling
         assert!(should_compact(&big, 128_000));
+    }
+
+    #[test]
+    fn should_compact_boundary_is_strict() {
+        // ceiling(128_000) = 108_800; a user message of 435_184 chars is
+        // 108_796 + 4 = exactly 108_800 tokens — the ceiling itself. The
+        // trigger is strict: only exceeding it compacts.
+        let exact = vec![user(&"x".repeat(435_184))];
+        assert_eq!(estimate_history_tokens(&exact), 108_800);
+        assert!(!should_compact(&exact, 128_000));
+        let over = vec![user(&"x".repeat(435_188))]; // one more token
+        assert!(should_compact(&over, 128_000));
     }
 
     #[test]

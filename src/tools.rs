@@ -245,6 +245,9 @@ mod tests {
         assert!(clipped.starts_with("aaa"));
         assert!(clipped.ends_with("aaa"));
         assert!(clipped.contains("clipped"));
+        // The shown content is bounded by max_bytes (head + tail together),
+        // not doubled: the marker reports exactly 100 of 1000 bytes shown.
+        assert!(clipped.contains("100 of 1000 bytes shown"));
     }
 
     #[test]
