@@ -666,11 +666,12 @@ impl Renderer {
     }
 
     /// Wraps segments at the quote-adjusted width and pushes each physical
-    /// line with the quote bar (highlighted code lines, degenerate tables).
-    fn push_wrapped(&mut self, segs: &[Seg]) {
+    /// line with the quote bar (highlighted code lines keep their leading
+    /// indent; degenerate tables do not need it — cells are trimmed).
+    fn push_wrapped(&mut self, segs: &[Seg], keep_leading: bool) {
         let avail = self.content_width();
         let bar = self.quote_bar();
-        for phys in wrap_segs(segs, avail) {
+        for phys in wrap_segs(segs, avail, keep_leading) {
             self.lines.push(format!("{bar}{}", serialize(&phys, self.styled, self.color)));
         }
     }
@@ -692,7 +693,7 @@ impl Renderer {
         let marker_w = if has_marker { disp_width(&marker) } else { 0 };
         let first_indent = if has_marker { prefix_indent } else { cont_indent };
         let avail = self.width.saturating_sub(quote_w + first_indent + marker_w).max(1);
-        let phys = wrap_segs(&self.segs, avail);
+        let phys = wrap_segs(&self.segs, avail, false);
         let bar = self.quote_bar();
         for (i, p) in phys.into_iter().enumerate() {
             let mut line = bar.clone();
@@ -755,7 +756,7 @@ impl Renderer {
                         })
                     })
                     .collect();
-                self.push_wrapped(&segs);
+                self.push_wrapped(&segs, true);
                 return;
             }
         }
@@ -804,7 +805,7 @@ impl Renderer {
                         segs.push(seg_for_row(seg, row.head));
                     }
                 }
-                self.push_wrapped(&segs);
+                self.push_wrapped(&segs, false);
             }
             return;
         }
@@ -840,7 +841,7 @@ impl Renderer {
                         .get(i)
                         .map(|c| c.iter().map(|seg| seg_for_row(seg, row.head)).collect())
                         .unwrap_or_default();
-                    wrap_segs(&cell, col_w[i])
+                    wrap_segs(&cell, col_w[i], false)
                 })
                 .collect();
             let height = wrapped.iter().map(|w| w.len()).max().unwrap_or(1);
@@ -917,8 +918,11 @@ fn disp_width(s: &str) -> usize {
 /// Wraps styled segments into physical lines of at most `avail` columns:
 /// word-wrapped, long words hard-split, leading/trailing spaces dropped
 /// (GRILLING 7.3 — no line ever exceeds the width). Per-segment style and
-/// foreground color survive the splits.
-fn wrap_segs(segs: &[Seg], avail: usize) -> Vec<Vec<Seg>> {
+/// foreground color survive the splits. With `keep_leading` (code lines),
+/// the first space run is the line's indent — content: it is kept (and
+/// hard-split like any over-wide word); an all-space line still renders
+/// empty.
+fn wrap_segs(segs: &[Seg], avail: usize, keep_leading: bool) -> Vec<Vec<Seg>> {
     let mut out: Vec<Vec<Seg>> = Vec::new();
     let mut cur: Vec<Seg> = Vec::new();
     let mut cur_w = 0usize;
@@ -932,13 +936,18 @@ fn wrap_segs(segs: &[Seg], avail: usize) -> Vec<Vec<Seg>> {
         for (is_space, tok) in scan_tokens(&seg.text) {
             let w = disp_width(tok);
             if is_space {
-                // Leading spaces (an empty line) are dropped.
-                if !cur.is_empty() || space_w > 0 {
-                    space_w += w;
-                    space_style = seg.bits;
-                    space_fg = seg.fg;
+                // A line's leading spaces are dropped (an empty line); with
+                // keep_leading they are the code line's indent — content,
+                // routed through the word branch below.
+                let indent = keep_leading && cur.is_empty() && space_w == 0;
+                if !indent {
+                    if !cur.is_empty() || space_w > 0 {
+                        space_w += w;
+                        space_style = seg.bits;
+                        space_fg = seg.fg;
+                    }
+                    continue;
                 }
-                continue;
             }
             if cur_w + space_w + w > avail && (!cur.is_empty() || space_w > 0) {
                 if !cur.is_empty() {
@@ -959,6 +968,7 @@ fn wrap_segs(segs: &[Seg], avail: usize) -> Vec<Vec<Seg>> {
                 for chunk in hard_chunks(tok, avail) {
                     if !first && !cur.is_empty() {
                         out.push(std::mem::take(&mut cur));
+                        cur_w = 0;
                     }
                     cur_w += disp_width(&chunk);
                     cur.push(Seg { bits: seg.bits, fg: seg.fg, text: chunk });
@@ -973,6 +983,9 @@ fn wrap_segs(segs: &[Seg], avail: usize) -> Vec<Vec<Seg>> {
     if !cur.is_empty() {
         out.push(cur);
     }
+    // An all-space physical line (an indent with no content, or an all-space
+    // source line) renders as an empty line — no trailing whitespace.
+    out.retain(|line| !line.iter().all(|s| s.text.chars().all(|c| c == ' ')));
     if out.is_empty() {
         out.push(Vec::new());
     }
@@ -1475,6 +1488,19 @@ mod tests {
     }
 
     #[test]
+    fn hard_split_resets_the_width_tracker() {
+        // After a hard-split line break the width tracker restarts: words
+        // following the split pack onto the last chunk's line when they fit
+        // (the tracker must not carry the moved chunks' width across the
+        // break, or they would split too early).
+        let out = render("x abcdefghij hi", 8, false);
+        assert_eq!(
+            out.lines,
+            vec!["x".to_string(), "abcdefgh".to_string(), "ij hi".to_string()]
+        );
+    }
+
+    #[test]
     fn blank_lines_separate_top_level_blocks() {
         let out = render("a\n\nb", 40, false);
         assert_eq!(out.lines, vec!["a".to_string(), String::new(), "b".to_string()]);
@@ -1867,6 +1893,52 @@ mod tests {
         assert!(joined.contains("\x1b[3m\x1b[38;2;127;127;127m"), "{joined:?}");
         // ... and the string on the next line is green, not comment-grey.
         assert!(joined.contains("\x1b[38;2;0;205;0m"), "{joined:?}");
+    }
+
+    #[test]
+    fn highlighted_code_keeps_its_indent() {
+        // The plain path keeps code indents; the highlighted path must too —
+        // wrap_segs' leading-space drop is a paragraph rule, code lines keep
+        // their indent as content.
+        let md = "```rust\nfn main() {\n    if x {\n        y();\n    }\n}\n```\n";
+        let plain = render(md, 40, false);
+        for mode in [ColorMode::TrueColor, ColorMode::Sixteen] {
+            let out = render_with(md, 40, true, mode);
+            let stripped: Vec<String> = out.lines.iter().map(|l| strip_ansi(l)).collect();
+            assert_eq!(stripped, plain.lines, "{mode:?}: content differs from plain");
+        }
+        let out = render_with(md, 40, true, ColorMode::TrueColor);
+        // The indent survives (the color escapes start after it — the
+        // whitespace and the code are separate tokens), so check the
+        // stripped lines by content rather than by index.
+        let stripped: Vec<String> = out.lines.iter().map(|l| strip_ansi(l)).collect();
+        assert!(stripped.contains(&"    if x {".to_string()), "{stripped:?}");
+        assert!(stripped.contains(&"        y();".to_string()), "{stripped:?}");
+    }
+
+    #[test]
+    fn indented_code_respects_the_width_at_narrow_widths() {
+        // Indent + over-wide token: the word moves down (standard word-wrap),
+        // the width invariant holds at every width and the content survives.
+        let md = "```rust\n    deeply_indented_call(arg);\n```\n";
+        for width in [4usize, 8, 12, 20] {
+            let out = render_with(md, width, true, ColorMode::TrueColor);
+            for l in &out.lines {
+                assert!(disp_width(&strip_ansi(l)) <= width, "width {width}: {l:?}");
+            }
+            let joined: String =
+                out.lines.iter().map(|l| strip_ansi(l)).collect::<Vec<_>>().join("");
+            assert!(joined.contains("deeply_indented_call"), "width {width}: {joined:?}");
+        }
+    }
+
+    #[test]
+    fn all_space_code_line_renders_empty() {
+        // An all-space code line renders as an empty line — no trailing
+        // whitespace (the indent-with-no-content rule).
+        let md = "```rust\nfn main() {}\n     \n```\n";
+        let out = render_with(md, 40, true, ColorMode::TrueColor);
+        assert_eq!(out.lines[1], "", "all-space code line not empty: {:?}", out.lines[1]);
     }
 
     #[test]
