@@ -60,8 +60,12 @@ journal, sudo commands on Linux/macOS (sudo itself prompts for the password),
 and `automaton install` for tactics from a URL or file. Stage 7 is implemented:
 the assistant dialogue gets a live markdown renderer — incremental streaming
 rendering with pulldown-cmark and ANSI styling on a terminal, with plain-text
-fallbacks for piped output, `--no-markdown`, and `NO_COLOR`. The implementation
-plan and stage progress are tracked in [`PLAN.md`](PLAN.md).
+fallbacks for piped output, `--no-markdown`, and `NO_COLOR`. Stage 8 is
+implemented: the renderer gains GFM tables (box layout with alignment and
+in-cell wrapping) and syntax highlighting for fenced code blocks (syntect
+with a bundled 16-color-safe theme; COLORTERM-gated truecolor with a
+deterministic 16-color fallback). The implementation plan and stage progress
+are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms
 

@@ -1,6 +1,6 @@
 # PLAN — automaton MVP implementation
 
-Status: agreed 2026-12-13; stages 1–7 DONE, stage 8 PLANNED (2026-12-13).
+Status: agreed 2026-12-13; stages 1–8 DONE (2026-12-13).
 Basis: `docs/MAIN.md` (MVP), `docs/DESIGN.md` (§9 MVP, §10 open tails,
 §11 stages), `docs/GRILLING.md` (decision trail), `docs/TACTIC_FORMAT.md`
 (tactic schema).
@@ -339,14 +339,16 @@ Acceptance criteria:
   corrupted), and the plain fallbacks (7.4).
 - Existing e2e unchanged and green (piped stdout → plain path).
 
-## Stage 8 — markdown extras: GFM tables + syntax highlighting (PLANNED)
+## Stage 8 — markdown extras: GFM tables + syntax highlighting (DONE, 2026-12-13)
 
-Status: planned 2026-12-13 — not started. Basis: GRILLING 7.2 (the deferred
-extras; its "pulldown-cmark core limitation" claim for tables is corrected
-below), GRILLING 7.1/7.3/7.4 (the redraw protocol, line handling and gating
-this stage must not change). The two features land as two stages of work
-(A: tables, no new dependency; B: highlighting, new dependency) plus a docs
-pass (C).
+Status: done 2026-12-13 — stages A and B implemented and verified; docs
+pass (C) in the closing commit. Basis: GRILLING 7.2 (the deferred extras;
+its "pulldown-cmark core limitation" claim for tables is corrected below
+and in GRILLING 7.2), GRILLING 7.1/7.3/7.4 (the redraw protocol, line
+handling and gating this stage did not change). The two features landed as
+two stages of work (A: tables, no new dependency; B: highlighting, new
+dependency) plus the docs pass (C); the five design decisions are recorded
+in GRILLING §8.
 
 Facts established before planning (2026-12-13, verified against the vendored
 crates and a live parse):
@@ -440,6 +442,46 @@ Stage B — syntax highlighting (new dependency: syntect, trimmed features):
 
 Stage C — docs: correct GRILLING 7.2 (tables option, not a core limitation),
 record the five decisions, README status.
+
+Implementation notes (2026-12-13):
+
+- Stage A: `Options::ENABLE_TABLES` (tables only); a `TableCtx` collects the
+  per-column alignments and the rows of cells; cells go through the existing
+  segs mechanism, so inline code/emphasis inside cells keep working. Box
+  layout: CJK-safe column widths (`disp_width`), alignment padding, dim
+  borders, bold header; in-cell wrapping reuses `wrap_segs`/`hard_chunks`,
+  multi-line rows pad the following physical lines; the plain path renders
+  the same box without ANSI (decision 2). Streaming equivalence asserted
+  through the VTerm simulator (char-by-char ≡ one-shot, styled and plain),
+  including the paragraph→box flip when the delimiter row arrives and rows
+  growing mid-stream.
+- Stage B: syntect behind a `OnceLock` (features `default-syntaxes` +
+  `regex-fancy`; `default-themes` dropped — the custom theme is built in the
+  source); the segment model grows a foreground (`Seg { bits, fg, text }`);
+  `ColorMode` (Plain / Sixteen / TrueColor) is fixed per session from
+  `COLORTERM` (decision 3); the bundled theme's every color is an exact
+  xterm-16 entry (quantization lossless, ties to the lower index) and its
+  "no rule matched" sentinel maps to the terminal default (decision 4).
+  Highlighted fenced blocks route through the normal segs/wrap/serialize
+  pipeline; unknown languages, indented blocks and colorless output keep the
+  raw `push_raw_line` path byte-identical. Lines are fed to `HighlightLines`
+  with their trailing newline — without it a `#`-comment's pop rule never
+  fires and the comment context leaks into following lines (regression-
+  tested). Test helpers pin the color mode explicitly, so the suite is
+  deterministic with or without `COLORTERM` in the environment.
+- Verified: 166 unit tests (stage 8 adds 27: 14 for tables — alignment,
+  CJK, empty cells, inline code in cells, in-cell wrapping, ragged rows,
+  plain box, width sweep incl. the degenerate case, blockquote bar,
+  streaming equivalence; 13 for highlighting — token-coloring fixtures,
+  lossless quantization + ties, sentinel theme, 16-color mode, alias
+  resolution incl. comma attributes, the comment-leak regression, colored
+  wrapping incl. per-character SGR through the redraw protocol, escape-free
+  plain/unknown/indented paths, piped hard-split layout anchor); all green
+  with and without `COLORTERM`. Pty smoke test: truecolor highlighting + box
+  table on a real TTY; `NO_COLOR` and `--no-markdown` fall back to plain.
+- Mutation testing: 73/73 mutations killed (the stage-8 round extended the
+  harness from 51 to 73 — 11 table mutants, 12 highlighting mutants; no
+  survivors, no test changes needed beyond the stage-8 suite itself).
 
 Out of scope:
 

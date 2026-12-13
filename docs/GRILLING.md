@@ -513,6 +513,12 @@ render plain — syntax highlighting is deferred** (syntect is a heavy
 dependency; revisit if it proves needed). **GFM tables are deferred**
 (pulldown-cmark core limitation) — they render as plain text for now.
 
+Correction note (2026-12-13, stage 8): both deferrals are superseded — see
+§8. The "core limitation" claim was wrong: `Options::ENABLE_TABLES` (0.13.6)
+emits `Tag::Table(AlignmentIndex)` plus head/row/cell events; the renderer
+simply had the option off. And syntect proved needed: fenced code blocks are
+now syntax-highlighted through a bundled 16-color-safe theme.
+
 ### 7.3 Line handling — DECISION ACCEPTED
 
 Soft breaks are preserved as line breaks (the model's line structure is
@@ -534,3 +540,54 @@ A ratatui/termimad full-screen interface would rework the line-based
 dialogue loop and the inline prompts (safety check, escalation, analyst
 confirmation) and conflicts with the "text interface" positioning
 (DESIGN.md §1). Revisit only if a scrolling interface is ever wanted.
+
+## Stage 8 implementation — CLOSED (2026-12-13)
+
+The two markdown extras deferred in 7.2 (PLAN.md stage 8, user-accepted):
+GFM tables and syntax highlighting for fenced code blocks. Both land
+through the existing segs/wrap/serialize pipeline and the stage-7 streaming
+protocol; the width invariant (7.3) and the gating (7.4) are untouched.
+
+### 8.1 Table overflow — DECISION ACCEPTED (2026-12-13, user)
+
+A cell wider than its column wraps inside the cell (word-wrap, long tokens
+hard-split); a row whose cells wrap becomes several physical lines, the
+remaining cells padded on the following lines. Column width = max display
+width of cell content (CJK-safe), 1-space padding per side; alignment from
+the table's per-column `AlignmentIndex`; borders dim, header bold.
+
+### 8.2 Plain-mode tables — DECISION ACCEPTED (2026-12-13, user)
+
+The plain (`styled = false`) render uses the same `│`/`─` box layout,
+escape-free — so piped output for a message containing tables changes from
+raw pipe text to the plain box. This is the only intentional change to
+piped bytes; everything else stays byte-identical.
+
+### 8.3 Color support — DECISION ACCEPTED (2026-12-13, user)
+
+COLORTERM-gated, decided once per session: `COLORTERM=truecolor|24bit` →
+24-bit `\e[38;2;r;g;mb`; otherwise a deterministic nearest-color
+quantization onto the xterm 16-color palette (SGR 30–37/90–97, ties to the
+lower index); otherwise plain. No terminal-query sequences. Highlighting is
+strictly under `styled` — the 7.4 gating is untouched.
+
+### 8.4 Theme — DECISION ACCEPTED (2026-12-13, user)
+
+A custom theme bundled in the source, tuned so every color is an exact
+xterm-16 entry (quantization is lossless); not a shipped base16 set. The
+"no rule matched" foreground is a sentinel that maps to the terminal's
+default color (light-background terminals keep their text color). Operators
+stay default; type names (`entity.name.struct/enum/class`) get the type
+color.
+
+### 8.5 Highlighter — DECISION ACCEPTED (2026-12-13, user)
+
+syntect 5.3.0, `default-features = false`, features `default-syntaxes` +
+`regex-fancy` (pure Rust — no onig C toolchain; `default-themes` dropped,
+the custom theme of 8.4 is used instead). Language resolution: fence info
+string → `find_syntax_by_token`/`find_syntax_by_extension` (aliases
+`rs`/`sh`/`py` …; `main.rs` → `rs`; comma attributes like `rust,ignore`
+cut to the language token); unknown or empty → plain. Lines are fed to
+`HighlightLines` with their trailing newline — a `#`-comment's pop rule
+needs it, else the comment context leaks into following lines
+(regression-tested).
