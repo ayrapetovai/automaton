@@ -1,8 +1,9 @@
 # PLAN — automaton MVP implementation
 
-Status: agreed 2026-12-13. Basis: `docs/MAIN.md` (MVP), `docs/DESIGN.md`
-(§9 MVP, §10 open tails, §11 stages), `docs/GRILLING.md` (decision trail),
-`docs/TACTIC_FORMAT.md` (tactic schema).
+Status: agreed 2026-12-13; stages 1–7 DONE, stage 8 PLANNED (2026-12-13).
+Basis: `docs/MAIN.md` (MVP), `docs/DESIGN.md` (§9 MVP, §10 open tails,
+§11 stages), `docs/GRILLING.md` (decision trail), `docs/TACTIC_FORMAT.md`
+(tactic schema).
 
 ## Code-stage decisions (defaults adopted 2026-12-13)
 
@@ -337,3 +338,124 @@ Acceptance criteria:
   tail-redraw protocol (the simulator asserts the prefix is never
   corrupted), and the plain fallbacks (7.4).
 - Existing e2e unchanged and green (piped stdout → plain path).
+
+## Stage 8 — markdown extras: GFM tables + syntax highlighting (PLANNED)
+
+Status: planned 2026-12-13 — not started. Basis: GRILLING 7.2 (the deferred
+extras; its "pulldown-cmark core limitation" claim for tables is corrected
+below), GRILLING 7.1/7.3/7.4 (the redraw protocol, line handling and gating
+this stage must not change). The two features land as two stages of work
+(A: tables, no new dependency; B: highlighting, new dependency) plus a docs
+pass (C).
+
+Facts established before planning (2026-12-13, verified against the vendored
+crates and a live parse):
+
+- GFM tables are NOT a pulldown-cmark limitation: `Options::ENABLE_TABLES`
+  (0.13.6) emits `Tag::Table(AlignmentIndex)` (per-column alignment) plus
+  `TableHead`/`TableRow`/`TableCell` events. The renderer uses
+  `Options::empty()`, so table source currently falls through as plain Text
+  events (pipes included) — GRILLING 7.2's wording is corrected in stage C.
+- syntect 5.3.0 with `default-features = false`, `features =
+  ["default-syntaxes", "default-themes", "regex-fancy"]` is pure Rust (no C
+  toolchain — onig/onig_sys drop out; matters for the static-binary and
+  Windows goals) and embeds the 360 KB default syntax pack. API:
+  `HighlightLines` (stateful across lines), `SyntaxSet::load_defaults_newlines`,
+  `ThemeSet::load_defaults`.
+- Renderer integration points (`src/markdown.rs`): segments are
+  `(u8 style-bits, String)`; `wrap_segs` preserves per-segment style across
+  hard splits; `serialize` emits SGR per segment; code blocks bypass both via
+  `push_raw_line`; `Stream` is a line-diff of full re-renders; gating is
+  `active()` (TTY ∧ ¬NO_COLOR ∧ ¬--no-markdown).
+
+Design decisions (accepted by the user, 2026-12-13):
+
+1. Table overflow → **in-cell wrapping**: a cell wider than its column wraps
+   inside the cell (word-wrap, long tokens hard-split); a row whose cells
+   wrap becomes several physical lines, remaining cells padded on the
+   following lines.
+2. Plain-mode tables → **plain box**: the same layout with `│`/`─` borders
+   and no ANSI. Piped output for messages containing tables therefore changes
+   from raw pipe text to the plain box.
+3. Color support → **COLORTERM-gated**: `COLORTERM=truecolor|24bit` → 24-bit
+   `\e[38;2;r;g;mb`; otherwise a deterministic 16-color quantization of the
+   theme (SGR 30–37/90–97, staying inside the existing escape surface);
+   otherwise code renders plain.
+4. Theme → **custom 16-color-safe theme** bundled in the source, tuned for
+   the quantization target (not a shipped base16 set).
+5. Highlighter → **syntect** with the trimmed pure-Rust feature set above.
+
+Scope:
+
+Stage A — GFM tables (no new dependency):
+
+- `Options::ENABLE_TABLES` (tables only — not `ENABLE_GFM`, whose only extra
+  is `[!NOTE]`-style blockquote tags); a `TableCtx` on the Renderer
+  (alignments, rows of cells); cells collect their inline content through the
+  existing `segs` mechanism, so inline code/emphasis inside cells keep working.
+- Box rendering: column width = max display width of cell content
+  (`disp_width`, CJK-safe) with 1-space padding per side; alignment from
+  `Tag::Table(AlignmentIndex)` (left/right/center padding); borders dim
+  (reuse `DIM`), header bold.
+- In-cell wrapping (decision 1): cell content wraps at its column width
+  through the existing `wrap_segs`/`hard_chunks` machinery; multi-line rows
+  align their physical lines. Every column fits by construction, so the
+  width invariant (7.3) holds for any table.
+- Streaming: a half-typed table (delimiter row not yet present) parses as a
+  paragraph until it completes; the flip-in goes through the existing
+  line-diff redraw (the setext-promotion case). Tables are small; whole-table
+  re-render per delta is cheap.
+- Plain mode (`styled = false`): the same box layout without ANSI (decision
+  2), escape-free.
+
+Stage B — syntax highlighting (new dependency: syntect, trimmed features):
+
+- `OnceLock` one-time init of `SyntaxSet::load_defaults_newlines()` +
+  `ThemeSet::load_defaults()`; the custom theme (decision 4) is used instead
+  of the loaded set.
+- Language resolution: fence info string (`Tag::CodeBlock(CodeBlockKind::
+  Fenced(info))`) → `find_syntax_by_token`/`find_syntax_by_extension`
+  (aliases `rs`/`sh`/`py` …); unknown or empty → `PlainTextSyntax` (today's
+  rendering).
+- Segment model grows a color: `segs: Vec<(u8, String)>` →
+  `Seg { bits, fg: Option<Rgb>, text }`; `serialize` appends the fg SGR;
+  `wrap_segs` carries it across hard splits (it already carries per-segment
+  style).
+- Code blocks route through the normal segs/wrap/serialize pipeline when
+  highlighting is active; when it is off (plain path, no color support) the
+  existing `push_raw_line` path stays byte-identical.
+- Color mode decided once per session from `COLORTERM` (decision 3);
+  highlighting strictly under `styled` — GRILLING 7.4 gating untouched; the
+  "unstyled text stays escape-free" mutation test stays green.
+- No highlight cache in v1: syntect highlights ~10k+ lines/sec, so
+  whole-block re-highlight per delta is fine for realistic blocks, and
+  `HighlightLines` is stateful across lines (context-sensitive syntaxes need
+  it — a naive complete-line cache would break mid-parse state). Revisit only
+  if profiling shows a problem.
+
+Stage C — docs: correct GRILLING 7.2 (tables option, not a core limitation),
+record the five decisions, README status.
+
+Out of scope:
+
+- Other pulldown-cmark extensions (`ENABLE_GFM` blockquote tags, footnotes,
+  math, strikethrough, definition lists) — tables only.
+- Truecolor detection beyond `COLORTERM` (no terminal-query sequences).
+- Highlight caching / incremental parsing.
+
+Acceptance criteria:
+
+- `cargo build`/`cargo test` clean.
+- Tables: alignment/width/padding unit tests (CJK, empty cells, inline code
+  in cells), in-cell wrapping (multi-line rows), plain box (escape-free),
+  VTerm-simulator streaming equivalence (char-by-char ≡ one-shot), styled and
+  plain.
+- Highlighting: per-language token-coloring fixtures, alias resolution,
+  unknown language → plain, color-mode gating (COLORTERM on/off, `NO_COLOR`,
+  `--no-markdown`), colored wrapping via the simulator, plain-path
+  escape-free.
+- Piped output: non-table, non-highlighted content byte-identical; table
+  content is the plain box (decision 2).
+- pty smoke test: highlighted code and a box table on a TTY; `NO_COLOR` and
+  `--no-markdown` fall back to plain.
+- Mutation-testing round per stage (the harness extended as in stages 6–7).
