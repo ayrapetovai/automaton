@@ -469,7 +469,7 @@ Implementation notes (2026-12-13):
   fires and the comment context leaks into following lines (regression-
   tested). Test helpers pin the color mode explicitly, so the suite is
   deterministic with or without `COLORTERM` in the environment.
-- Verified: 165 unit tests (stage 8 adds 27: 14 for tables — alignment,
+- Verified: 169 unit tests (stage 8 adds 27: 14 for tables — alignment,
   CJK, empty cells, inline code in cells, in-cell wrapping, ragged rows,
   plain box, width sweep incl. the degenerate case, blockquote bar,
   streaming equivalence; 13 for highlighting — token-coloring fixtures,
@@ -480,10 +480,15 @@ Implementation notes (2026-12-13):
   plain-code test was dropped in the post-stage review as subsumed by the
   stage-8B escape-free test); all green with and without `COLORTERM`. Pty
   smoke test: truecolor highlighting + box table on a real TTY; `NO_COLOR`
-  and `--no-markdown` fall back to plain.
-- Mutation testing: 73/73 mutations killed (the stage-8 round extended the
-  harness from 51 to 73 — 11 table mutants, 12 highlighting mutants; no
-  survivors, no test changes needed beyond the stage-8 suite itself).
+  and `--no-markdown` fall back to plain. Four more came from the
+  post-stage indent-drop fix (highlighted-vs-plain indent equality, the
+  narrow-width indent sweep, the all-space code line, the hard-split width
+  tracker).
+- Mutation testing: 76/76 mutations killed (the stage-8 round extended the
+  harness from 51 to 73 — 11 table mutants, 12 highlighting mutants; the
+  indent-fix round added 3 wrap mutants — keep_leading ignored, all-space
+  lines kept, width tracker not reset; no survivors, no test changes needed
+  beyond the suite itself).
 
 Out of scope:
 
