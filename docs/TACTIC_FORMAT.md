@@ -1,68 +1,71 @@
-# Формат файла тактики automaton
+# Automaton tactic file format
 
-Статус: схема согласована (этап 0, подшаг шага 1 GRILLING.md; все 6 вопросов
-разобраны 2026-12-13). Опора: MAIN.md + решения шагов 2–4 GRILLING.md.
-Открытые хвосты помечены «решить на этапе кода» (раздел 4).
+Status: schema agreed (stage 0, sub-step of GRILLING.md step 1; all 6
+questions resolved on 2026-12-13). Basis: MAIN.md + decisions of GRILLING.md
+steps 2–4. Open tails are marked "decide at the code stage" (section 4).
 
-Тактика — один файл `.toml`. Стратегия — каталог тактик (+ манифест, см. конце).
+A tactic is a single `.toml` file. A strategy is a directory of tactics
+(+ a manifest, see the end).
 
-## 1. Полная структура файла
+## 1. Full file structure
 
 ```toml
-# --- Шапка тактики -----------------------------------------------------
+# --- Tactic header ------------------------------------------------------
 [tactic]
-id          = "fix_bug"          # уникальный id (латиница, snake_case)
-version     = 1                  # версия схемы/тактики для совместимости
-title       = "Исправление бага"
-description = "Воспроизвести баг, исправить, проверить, отчитаться."
-applies_when = "Есть багрепорт или воспроизводимое падение; нужно исправить код."
-                                # ↑ текст для каталога аналитика: когда тактику
-                                #   применима. Аналитик выбирает по этим полям.
-entry       = "reproduce"        # входное состояние
+id          = "fix_bug"          # unique id (latin, snake_case)
+version     = 1                  # schema/tactic version for compatibility
+title       = "Fix a bug"
+description = "Reproduce the bug, fix it, verify it, report."
+applies_when = "There is a bug report or a reproducible failure; the code must be fixed."
+                                # ↑ text for the analyst's catalog: when the
+                                #   tactic applies. The analyst chooses by these fields.
+entry       = "reproduce"        # entry state
 
-# --- Входные параметры (заполняет аналитик или пользователь) -----------
+# --- Input parameters (filled in by the analyst or the user) ------------
 [inputs.bug_report]
 type        = "string"           # string | path | number | bool
 required    = true
-description = "Текст багрепорта или шагов воспроизведения."
+description = "Bug report text or reproduction steps."
 
 [inputs.repo_root]
 type        = "path"
 required    = true
 
-# --- Состояния ----------------------------------------------------------
+# --- States ---------------------------------------------------------------
 [[state]]
 id     = "reproduce"
-title  = "Воспроизвести баг"
+title  = "Reproduce the bug"
 kind   = "task"                  # task | user | terminal
 goal   = """
-Найти и запустить сценарий, воспроизводящий баг.
-Зафиксировать вывод, показывающий падение.
+Find and run a scenario that reproduces the bug.
+Capture the output showing the failure.
 """
-# kind = "task"   — работу выполняет LLM инструментами;
-# kind = "user"   — состояние ожидания ответа пользователя (ask_user);
-# kind = "terminal" — конечное: DONE и ABORTED встроенные, описывать не нужно,
-#                    но можно указать свою терминальную с title.
+# kind = "task"     — the work is done by the LLM with tools;
+# kind = "user"     — state waiting for the user's answer (ask_user);
+# kind = "terminal" — final: DONE and ABORTED are built-in, no need to
+#                     describe them, but one can declare a custom terminal
+#                     state with a title.
 
 [[state]]
 id    = "fix"
-title = "Исправить код"
+title = "Fix the code"
 kind  = "task"
-goal  = "Исправить причину бага минимальным изменением."
+goal  = "Fix the root cause of the bug with a minimal change."
 
-# --- Переходы и гейты ---------------------------------------------------
-# Триггер перехода (решение по вопросу 1, вариант A): явный вызов LLM —
-# инструмент `state_done(state_id, report)`. Отчёт report обязателен
-# (см. раздел 1a). Все гейты перехода должны открыться — тогда переход
-# выполняется; иначе поправка LLM (решения 3.1–3.2 GRILLING).
-# Glob-ограничений правок по состояниям НЕТ (решение по вопросу 2):
-# дисциплину обеспечивает отчёт + проверка субагентом-аналитиком.
+# --- Transitions and gates -------------------------------------------------
+# Transition trigger (decision on question 1, option A): an explicit LLM
+# call — the tool `state_done(state_id, report)`. The report argument is
+# mandatory (see section 1a). All gates of the transition must open — then
+# the transition is performed; otherwise the LLM gets a correction
+# (decisions 3.1–3.2 GRILLING).
+# There are NO glob restrictions on edits per state (decision on question 2):
+# discipline is provided by the report + the analyst subagent's check.
 
 [[transition]]
 from = "reproduce"
 to   = "report"
 
-  # Гейт 1: проверка командой. Успех = код возврата 0.
+  # Gate 1: check by command. Success = exit code 0.
   [[transition.gate]]
   type    = "command"
   name    = "repro_exists"
@@ -70,15 +73,16 @@ to   = "report"
   cwd     = "{inputs.repo_root}"
   timeout_sec = 120
 
-  # Гейт 2: вердикт субагента-гейта.
-  # Субагент получает чекпоинт (summary + recent-context, шаг 2 GRILLING)
-  # и возвращает вердикт+маршрут (решение 3.1 GRILLING).
+  # Gate 2: gate subagent verdict.
+  # The subagent receives the checkpoint (summary + recent-context,
+  # GRILLING step 2) and returns verdict + route (decision 3.1 GRILLING).
   [[transition.gate]]
   type   = "llm"
   name   = "repro_sensible"
   check  = """
-  Верно ли, что приложенный сценарий действительно воспроизводит описанный
-  баг, и что вывод в repro.log показывает именно его, а не соседнюю ошибку?
+  Is it true that the attached scenario really reproduces the described
+  bug, and that the output in repro.log shows exactly it, not a neighboring
+  error?
   """
 
 [[transition]]
@@ -89,8 +93,8 @@ to    = "fix"
 from  = "fix"
 to    = "verify"
 
-  # Обязательный MCP-вызов (MAIN.md): если LLM сделала работу сама,
-  # а нужный MCP не вызывала — гейт не открывается.
+  # Mandatory MCP call (MAIN.md): if the LLM did the work on its own and
+  # did not call the required MCP — the gate does not open.
   [[transition.gate]]
   type     = "mcp"
   name     = "mcp_used"
@@ -108,83 +112,91 @@ to   = "done"
   command = "cargo test"
   timeout_sec = 600
 
-# --- Семантика гейтов ---------------------------------------------------
-# - Несколько гейтов на переходе = И: переход открывается, когда открылись
-#   ВСЕ гейты. Провал любого — переход не выполняется.
-# - command-гейт harness выполняет сам: rc == 0 → открыт; иначе закрыт,
-#   вывод уходит LLM. Параметры (решение по вопросу 3): cwd (может
-#   ссылаться на {inputs.*}), timeout_sec (дефолт 300, если не указан),
-#   env (опционально). Вывод перехватывается и обрезается до фиксированного
-#   лимита; правило успеха единственное — rc == 0.
-# - llm-гейт: субагент-гейт, вердикт + маршрут (allow / deny→retry_llm /
-#   deny→ask_user), поведение при deny и лимит 3 попытки — решения 3.1–3.3
-#   GRILLING.md, в схеме тактики не дублируются.
-# - mcp-гейт с required = true: harness сверяет журнал сессии — был ли
-#   вызван указанный MCP-инструмент в текущем состоянии; нет → гейт закрыт.
+# --- Gate semantics ---------------------------------------------------------
+# - Several gates on a transition = AND: the transition opens when ALL
+#   gates have opened. The failure of any one — the transition is not
+#   performed.
+# - The command gate is executed by the harness itself: rc == 0 → open;
+#   otherwise closed, the output goes to the LLM. Parameters (decision on
+#   question 3): cwd (may reference {inputs.*}), timeout_sec (default 300
+#   if not specified), env (optional). The output is captured and clipped to
+#   a fixed limit; the success rule is the single one — rc == 0.
+# - llm gate: gate subagent, verdict + route (allow / deny→retry_llm /
+#   deny→ask_user), behavior on deny and the 3-attempt limit — decisions
+#   3.1–3.3 GRILLING.md, not duplicated in the tactic schema.
+# - mcp gate with required = true: the harness cross-checks the session
+#   journal — was the given MCP tool called in the current state; if not →
+#   the gate is closed.
 ```
 
-## 1a. Отчёт о проделанной работе (решение по вопросу 2)
+## 1a. Work report (decision on question 2)
 
-Glob-ограничений состояний в схеме НЕТ. Вместо них — обязательный отчёт:
+There are NO state glob restrictions in the schema. Instead — a mandatory
+report:
 
-- Выход из состояния выполняется вызовом `state_done(state_id, report)`,
-  где `report` — отчёт модели о проделанной работе (что сделано, какие
-  файлы изменены, чем подтверждается).
-- Отчёт проверяет **субагент-аналитик**: сверяет утверждения отчёта с
-  фактическими файлами проекта и с условиями гейтов перехода.
-- Расхождение отчёта с реальностью — гейт не открывается; поправка уходит
-  LLM (маршруты deny — решения 3.1–3.3 GRILLING).
+- Leaving a state is performed by the call `state_done(state_id, report)`,
+  where `report` is the model's report about the work done (what was done,
+  which files were changed, what confirms it).
+- The report is checked by the **analyst subagent**: it cross-checks the
+  report's claims against the actual project files and the transition's gate
+  conditions.
+- A discrepancy between the report and reality — the gate does not open; the
+  correction goes to the LLM (deny routes — decisions 3.1–3.3 GRILLING).
 
-Смысл: дисциплина фаз держится не glob'ами, а обязательным отчётом и его
-внешней проверкой — модель не может заявить «сделано», чего не случилось.
+The point: phase discipline is held not by globs but by the mandatory report
+and its external check — the model cannot claim "done" for something that did
+not happen.
 
-## 2. Что схема НЕ описывает (живёт в рантайме, решения GRILLING)
+## 2. What the schema does NOT describe (lives in the runtime, GRILLING decisions)
 
-- Суммаризация и чекпоинты (шаг 2), маршруты deny и лимит попыток (3.1–3.2),
-  режимы эскалации и override (3.3), журнал (3.4) — одинаковы для всех тактик.
-- Поток из тактик и аналитик (шаг 4) — отдельный уровень (стратегия/сессия).
+- Summarization and checkpoints (step 2), deny routes and attempt limits
+  (3.1–3.2), escalation modes and override (3.3), journal (3.4) — the same
+  for all tactics.
+- The flow of tactics and the analyst (step 4) — a separate level
+  (strategy/session).
 
-## 3. Стратегия (каталог тактик) — черновик манифеста
+## 3. Strategy (tactic catalog) — draft manifest
 
 ```toml
-# strategy.toml в корне каталога стратегии
+# strategy.toml in the strategy directory root
 [strategy]
 id          = "bugfix"
-title       = "Исправление бага — полный цикл"
-description = "Воспроизведение, отчёт, поиск, исправление, проверка, push."
+title       = "Bug fix — full cycle"
+description = "Reproduction, report, search, fix, verification, push."
 
-# тактики, из которых аналитик может собирать поток:
+# tactics the analyst can build the flow from:
 tactics = ["fix_bug", "write_tests", "push_git"]
 
-# тактики, которые аналитик может добавить на ходу (MAIN.md: «Redis-оптимизация»)
+# tactics the analyst can add on the fly (MAIN.md: "Redis optimization")
 optional_tactics = ["redis_optimization", "unit_tests_debug"]
 ```
 
-## 4. Хранение тактик
+## 4. Tactic storage
 
-- Встроенные: поставляются с бинарником (вкомпилированы или в каталоге
-  установки — решить на этапе кода).
-- Пользовательские: каталог пользователя (путь — решить).
-- Из репозитория: загрузка тактик/стратегий (MAIN.md) — вне MVP.
+- Built-in: shipped with the binary (compiled in or in the installation
+  directory — decide at the code stage).
+- User-made: a user directory (path — decide).
+- From a repository: downloading tactics/strategies (MAIN.md) — outside MVP.
 
-## 5. Открытые вопросы черновика
+## 5. Draft open questions
 
-4. **Имена встроенных терминалов** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): DONE / ABORTED
-   зафиксированы.
-5. **`applies_when`** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): свободный текст, без
-   структуры (теги/языки не вводим).
-6. **Версионирование** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): достаточно `version`
-   в шапке тактики.
+4. **Built-in terminal names** — DECISION ACCEPTED (2026-12-13): DONE /
+   ABORTED fixed.
+5. **`applies_when`** — DECISION ACCEPTED (2026-12-13): free text, no
+   structure (no tags/languages introduced).
+6. **Versioning** — DECISION ACCEPTED (2026-12-13): `version` in the tactic
+   header is enough.
 
-1. **Триггер перехода** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): вариант A — явный
-   вызов LLM (`state_done(state_id, report)`) + гейты перехода. Декларативный
-   язык условий не вводим; «условное» выражается гейтами (command покрывает
-   сценарии «файл существует / команда прошла»).
-2. **`states.constraints`** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): glob-ограничений
-   по состояниям НЕТ. Вместо них — обязательный отчёт о проделанной работе
-   при выходе из состояния; отчёт проверяет субагент-аналитик, сверяя с
-   файлами проекта и условиями гейтов (раздел 1a).
-3. **Параметры command-гейта** — РЕШЕНИЕ ПРИНЯТО (2026-12-13): cwd (со
-   ссылками на `{inputs.*}`), timeout_sec (дефолт 300), env (опционально);
-   вывод обрезается до фиксированного лимита; успех — единственное правило
-   rc == 0; повторы команды не вводим (это механика deny-попыток, 3.2).
+1. **Transition trigger** — DECISION ACCEPTED (2026-12-13): option A — an
+   explicit LLM call (`state_done(state_id, report)`) + transition gates. No
+   declarative condition language is introduced; "conditional" is expressed
+   by gates (command covers the "file exists / command succeeded" scenarios).
+2. **`states.constraints`** — DECISION ACCEPTED (2026-12-13): there are NO
+   glob restrictions per state. Instead — a mandatory work report when
+   leaving a state; the report is checked by the analyst subagent against
+   the project files and gate conditions (section 1a).
+3. **Command gate parameters** — DECISION ACCEPTED (2026-12-13): cwd (with
+   references to `{inputs.*}`), timeout_sec (default 300), env (optional);
+   output is clipped to a fixed limit; success — the single rule rc == 0;
+   command retries are not introduced (that is the deny-attempt mechanics,
+   3.2).

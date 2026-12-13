@@ -1,92 +1,106 @@
-# Общее описание
+# Overview
 
-Назначение документа - зафиксировать набор фичей разрабатываемой программы.
+The purpose of this document is to fix the set of features of the program being
+developed.
 
-Интерфейс текстовый. Язык Rust. Поддерживаемые платформы Linx, Windows, MacOS.
-Рспространение - статически слинкованный бинарник.
+The interface is text-based. The language is Rust. Supported platforms: Linux,
+Windows, macOS. Distribution is a statically linked binary.
 
-Программа automaton предназначена для управление процессом написания кода с помощью LLM.
-Настоечными файла и скриптами создается конечный автомат, где состояния - задачи, переходы - действия LLM.
-На переходе может быть несколько гейтов для проверки допустимости перехода.
+The automaton program is designed to manage the process of writing code with
+the help of LLMs. With the accompanying files and scripts a finite state
+machine is created, where states are tasks and transitions are LLM actions.
+A transition can have several gates that check whether the transition is
+allowed.
 
-Программа подключается к LLM по OpenAI API.
+The program connects to the LLM via the OpenAI API.
 
-Несколько состояний, гейты и переходы - называются "тактика".
-Тактики описываются в файлах.
-Пользователь может создавать тактики или загружать их из репозитория (способ распространения).
-Основные тактики общего назначения поставляются вместе с программой automaton.
+Several states, gates and transitions together are called a "tactic".
+Tactics are described in files. The user can create tactics or download them
+from a repository (a distribution channel). The main general-purpose tactics
+are shipped together with the automaton program.
 
-Набор тактик называется стратегия. Например, разработка web-сервиса на java это стратегия.
-Исправление бага тоже может быть стратегией, в которой много тактик: воспроизведение, очет о воспроизведении,
-поиск бага, исправление, воспроизведение с исправлением (с дебагом), составление отчета по исправлению, тракинг в джире и пуш в git.
-К стратегии может быть подключены дополнительные тактики. Они выбираются на ходу, во воремя выполнения задачи, путем анализа
-задчи отдельным субагентом.
-Например, оптимизация работы с Redis в web-сервисе.
-И, например, написание и отладка unit-тестов.
+A set of tactics is called a strategy. For example, developing a web service
+in Java is a strategy. Fixing a bug can also be a strategy containing many
+tactics: reproduction, reproduction report, bug search, fix, reproduction
+with the fix (with debugging), fix report, Jira tracking and git push.
+Additional tactics can be attached to a strategy. They are chosen on the fly,
+while the task is being executed, by a separate subagent analyzing the task.
+For example, optimizing Redis usage in a web service. And, for example,
+writing and debugging unit tests.
 
-Automaton умеет спрашивать пароль для sudo, и запускает субагента для определения безомпасности и осмысленности команды.
+Automaton can ask for the sudo password, and it launches a subagent to
+determine the safety and meaningfulness of a command.
 
-Automaton запускает субагента со сжатым форком сессии для каждого гейта, чтобы проверить соответствие кода.
-Субагент должен выдать разрешение, тогда гейт открывается.
+Automaton launches a subagent with a compressed fork of the session for each
+gate, to check that the code matches. The subagent must grant permission;
+only then does the gate open.
 
-Для выполнения задачи пользователя automaton выбирает стратегии и тактики и соединяет их в поток работы - конечный автомат.
+To carry out the user's task, automaton chooses strategies and tactics and
+joins them into a work flow — a finite state machine.
 
-Дале automaton делает вызоывы к LLM, чтобы она прошла по потоку работы.
+Then automaton makes calls to the LLM so that it walks through the work flow.
 
-Automaton предоставляет пользователю (человеку) окно для ведения диалога с LLM.
-Каждый запрос пользователя разбирается в отдельном субагенте с форком сессии. Этот субагент должен определить, вопрос или команда, исправить грамматические ошибки, если даны ссылки и пути до файлов - проверить, что ссылки открываются и файлы существуют + права доступа и авторизация для ссылок. На выходе субагента - исправленный запрос, и признак необходимости менять файлы или просто ответить на 
-вопрос.
+Automaton provides the user (a human) with a window for a dialogue with the
+LLM. Each user request is parsed in a separate subagent with a fork of the
+session. This subagent must determine whether it is a question or a command,
+fix grammatical errors, and if links and file paths are given — check that
+the links open and the files exist, plus access rights and authorization for
+the links. The subagent's output is the corrected request, and a flag saying
+whether files must be changed or the question can simply be answered.
 
-Чтобы менять файлы, запускать команды и ссылки LLM пользуется инструментами automaton, принцип тайкой же как в opencode.
+To change files, run commands and follow links, the LLM uses automaton's
+tools, on the same principle as in opencode.
 
-Automaton поддерживает MCP, вызов MCP можно встроить в тактики и сделать обязательным. Automaton проверяет вызыала ли LLM
-нужный MCP или выполняла работу самостоятельно - если вызов MCP обязательный - гейт не открывается.
+Automaton supports MCP; an MCP call can be built into tactics and made
+mandatory. Automaton checks whether the LLM called the required MCP or did
+the work on its own — if the MCP call is mandatory, the gate does not open.
 
+# Goals
+- Higher code quality.
+- Less code volume.
+- Choosing the right tools and approaches to writing code.
+- Conducting an interview with the user at decision forks.
+- Even the dumbest LLM must be amplified by this program.
 
-# Цели
-- Повышение качества кода.
-- Снижение объема кода.
-- Выбор верных иструметов и подходов к написанию кода.
-- Проведение интервью с пользователем по развилкам решений.
-- Даже самая глупая LLM должна усиливаться этой программой.
+# Non-goals
+- Saving tokens.
+- Speeding up development.
+- Security of the LLM's work on the local machine.
 
-# Не цели
-- Экономия токенов.
-- Ускорение разработки.
-- Безопасность работы LLM на локальной машине.
+# Decisions (brainstorm 2026-12-13)
 
-# Решения (брейншторм 2026-12-13)
+- Automaton is a harness: it drives the dialogue with the LLM over the OpenAI
+  API itself, it provides the LLM with tools (read/edit files, run commands)
+  itself, and it shows the user the dialogue window itself. It is not a
+  sidecar and not a plugin on top of someone else's harness.
+- The gate subagent receives a summarization of the session context (not the
+  full history and not a raw diff). The summarization is the same one the
+  opencode agent does.
+- Tactic selection is done by the analyst subagent based on the code in the
+  repository.
+- The workstream project (Python prototype) is not reused and not touched.
 
-- Automaton — это harness: сам водит диалог с LLM по OpenAI API, сам даёт
-  LLM инструменты (чтение/правка файлов, запуск команд), сам показывает
-  пользователю окно диалога. Не sidecar и не плагин поверх чужого harness.
-- Субагент-гейт получает суммаризацию контекста сессии (не полную историю
-  и не сырой diff). Суммаризация — та же, что делает агент opencode.
-- Выбор тактик делает субагент-аналитик на основе кода в репозитории.
-- Проект workstream (Python-прототип) не переиспользуется и не трогается.
+## MVP (fixed proposal, under discussion)
 
-## MVP (зафиксированное предложение, обсуждается)
+The first version of automaton:
 
-Первая версия automaton:
+1. CLI dialogue loop: the user types in the terminal, the LLM answers, with
+   streaming.
+2. OpenAI client: chat completions with tool calls (OpenAI-compatible
+   endpoint, configurable base URL).
+3. LLM tools: read file, write file, run command (commands only with user
+   confirmation).
+4. Tactic loader from files (format: TOML) + FSM core: states, transitions,
+   validation of transition admissibility.
+5. Gates on transitions: the subagent receives the context summarization and
+   returns an allow/deny verdict.
+6. One built-in general-purpose tactic (e.g. fix_bug).
 
-1. CLI-цикл диалога: пользователь пишет в терминале, LLM отвечает, стриминг.
-2. OpenAI-клиент: chat completions с tool calls (OpenAI-совместимый эндпоинт,
-   базовый URL настраивается).
-3. Инструменты LLM: read file, write file, run command (команды — только
-   с подтверждением пользователя).
-4. Загрузчик тактик из файлов (формат — TOML) + FSM-ядро: состояния,
-   переходы, валидация допустимости перехода.
-5. Гейты на переходах: субагент получает суммаризацию контекста и возвращает
-   вердикт allow/deny.
-6. Одна встроенная тактика общего назначения (например, fix_bug).
+Not in MVP: automatic strategy selector, MCP, sudo, downloading tactics from
+a repository, ledger/audit.
 
-Не в MVP: стратегии-селектор автоматически, MCP, sudo, загрузка тактик из
-репозитория, тейджер/аудит.
+## sudo on Windows (open question)
 
-## sudo на Windows (открытый вопрос)
-
-Штатного sudo в Windows нет. Варианты: работать через WSL/Git Bash, либо
-запускать процесс от администратора, либо ограничить фичу Linux/macOS.
-Решение не принято — зафиксировать до реализации фичи.
-
-
+There is no native sudo on Windows. Options: work through WSL/Git Bash, or
+run the process as administrator, or limit the feature to Linux/macOS. No
+decision taken — to be fixed before implementing the feature.

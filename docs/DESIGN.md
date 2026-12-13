@@ -1,168 +1,178 @@
-# DESIGN — automaton: решения этапа 0
+# DESIGN — automaton: stage 0 decisions
 
-Статус: утверждено 2026-12-13 по итогам брейншторма (GRILLING.md).
-Подробности и ход решений: `GRILLING.md` (шаги 1–5, раздел «Субагенты»),
-`TACTIC_FORMAT.md` (схема тактик), `MAIN.md` (видение, MVP, цели/не цели).
-Этот документ — сводка: что уже решено и что осталось на этап кода.
+Status: approved 2026-12-13 from the brainstorm (GRILLING.md).
+Details and the trail of decisions: `GRILLING.md` (steps 1–5, the
+"Subagents" section), `TACTIC_FORMAT.md` (tactic schema), `MAIN.md`
+(vision, MVP, goals/non-goals). This document is the summary: what is already
+decided and what is left for the code stage.
 
-## 1. Позиционирование
+## 1. Positioning
 
-- Automaton — **harness**: сам водит диалог с LLM по OpenAI API, сам даёт
-  LLM инструменты (чтение/правка файлов, запуск команд), сам показывает
-  пользователю окно диалога. Не sidecar, не плагин поверх чужого harness.
-- Язык: **Rust**. Интерфейс: текстовый (CLI/терминал). Платформы: Linux,
-  Windows, macOS. Распространение: статически слинкованный бинарник.
-- LLM: OpenAI-совместимый API (chat completions + tool calls), базовый URL
-  настраивается.
+- Automaton is a **harness**: it drives the dialogue with the LLM over the
+  OpenAI API itself, it provides the LLM with tools (read/edit files, run
+  commands) itself, and it shows the user the dialogue window itself. It is
+  not a sidecar, not a plugin on top of someone else's harness.
+- Language: **Rust**. Interface: text (CLI/terminal). Platforms: Linux,
+  Windows, macOS. Distribution: a statically linked binary.
+- LLM: OpenAI-compatible API (chat completions + tool calls), configurable
+  base URL.
 
-## 2. Ключевые сущности
+## 2. Key entities
 
-| Сущность | Что это |
+| Entity | What it is |
 |---|---|
-| Сессия | один поток работы пользователя над задачей |
-| Состояние | задача внутри тактики (`task` / `user` / `terminal`) |
-| Переход | смена состояния; триггер — явный вызов LLM |
-| Гейт | проверка допустимости перехода; на переходе может быть несколько |
-| Тактика | States+переходы+гейты в одном TOML-файле |
-| Стратегия | каталог тактик + манифест (`strategy.toml`) |
-| Поток работы | линейная последовательность инстансов тактик, строит аналитик |
+| Session | one work stream of the user on a task |
+| State | a task inside a tactic (`task` / `user` / `terminal`) |
+| Transition | a change of state; trigger — an explicit LLM call |
+| Gate | a check of transition admissibility; a transition can have several |
+| Tactic | states + transitions + gates in one TOML file |
+| Strategy | a catalog of tactics + a manifest (`strategy.toml`) |
+| Work flow | a linear sequence of tactic instances, built by the analyst |
 
-## 3. Конечный автомат
+## 3. Finite state machine
 
-- Состояния и переходы описаны в TOML тактики (`TACTIC_FORMAT.md`).
-- **Триггер перехода — вариант A:** LLM вызывает инструмент
-  `state_done(state_id, report)`. Декларативного языка условий нет;
-  «условное» выражается гейтами.
-- Гейты перехода = **И**: переход выполняется, когда открылись все.
-- Терминалы: **DONE / ABORTED** (встроенные).
-- Glob-ограничений правок по состояниям нет. Дисциплина фаз держится на
-  обязательном **отчёте о проделанной работе**: отчёт проверяет
-  субагент-аналитик, сверяя утверждения с фактическими файлами проекта и
-  условиями гейтов. Расхождение → гейт не открывается.
+- States and transitions are described in the tactic's TOML
+  (`TACTIC_FORMAT.md`).
+- **Transition trigger — option A:** the LLM calls the tool
+  `state_done(state_id, report)`. There is no declarative condition language;
+  "conditional" is expressed by gates.
+- Gates of a transition = **AND**: the transition is performed when all have
+  opened.
+- Terminals: **DONE / ABORTED** (built-in).
+- There are no glob restrictions on edits per state. Phase discipline is held
+  by the mandatory **work report**: the report is checked by the analyst
+  subagent, cross-checking its claims against the actual project files and
+  the transition's gate conditions. A discrepancy → the gate does not open.
 
-## 4. Гейты
+## 4. Gates
 
-Три типа (см. `TACTIC_FORMAT.md`):
+Three types (see `TACTIC_FORMAT.md`):
 
-1. `command` — harness выполняет сам; успех = rc==0; параметры: cwd
-   (со ссылками на `{inputs.*}`), timeout_sec (дефолт 300), env
-   (опционально); вывод обрезается до фиксированного лимита.
-2. `llm` — вердикт субагента-гейта по чекпоинту.
-3. `mcp` с `required = true` — harness сверяет журнал: нужный MCP-инструмент
-   должен был быть вызван в текущем состоянии (требование MAIN.md).
+1. `command` — the harness executes it itself; success = rc==0; parameters:
+   cwd (with references to `{inputs.*}`), timeout_sec (default 300), env
+   (optional); output is clipped to a fixed limit.
+2. `llm` — gate subagent verdict on the checkpoint.
+3. `mcp` with `required = true` — the harness cross-checks the journal: the
+   required MCP tool must have been called in the current state (MAIN.md
+   requirement).
 
-**Вердикт гейта = вердикт + маршрут**, выбор маршрута при deny делает сам
-субагент:
+**Gate verdict = verdict + route**, the choice of route on deny is made by
+the subagent itself:
 
 - `allow`;
-- `deny → retry_llm` — LLM получает структурированную поправку (причина +
-  что нужно, чтобы гейт открылся);
-- `deny → ask_user` — эскалация пользователю (помочь / разрешить принудительно /
-  прервать).
+- `deny → retry_llm` — the LLM receives a structured correction (reason +
+  what is required for the gate to open);
+- `deny → ask_user` — escalation to the user (help / permit forcibly /
+  interrupt).
 
-Лимит: 3 denied-попытки подряд на один переход → 4-я всегда `ask_user`
-(жёсткая страховка); счётчик сбрасывается при реальном продвижении.
+Limit: 3 denied attempts in a row on one transition → the 4th always goes to
+`ask_user` (a hard safety net); the counter resets on real progress.
 
-Режимы эскалации (переключаются пользователем, на сессию):
+Escalation modes (switched by the user, per session):
 
-- `auto` (по умолчанию) — маршрут выбирает гейт; страховка 3 попыток;
-- `force_escalate` — каждый deny сразу `ask_user`;
-- `no_escalate` — эскалаций нет: модель гоняется через гейт, пока не пройдёт
-  или не исчерпает лимит (поведение при исчерпании лимита — решить на этапе
-  кода: кандидаты авто-пауза / авто-abort).
+- `auto` (default) — the route is chosen by the gate; the 3-attempt safety
+  net;
+- `force_escalate` — every deny goes straight to `ask_user`;
+- `no_escalate` — no escalations: the model is run through the gate until it
+  passes or exhausts the limit (behavior when the limit is exhausted — decide
+  at the code stage: candidates auto-pause / auto-abort).
 
-Override: только команда пользователя (`/gate override`), авто-obход
-запрещён, каждый override в журнал. Откат правок файлов в MVP не делаем:
-«откат» = «остаться в состоянии и переделать».
+Override: only a user command (`/gate override`), automatic bypass forbidden,
+every override goes to the journal. Rolling back file edits is not done in
+the MVP: "rollback" = "stay in the state and redo".
 
-## 5. Суммаризация (compaction) — как у opencode
+## 5. Summarization (compaction) — like opencode
 
-Полное описание алгоритма: `GRILLING.md`, шаг 2 (источник:
-anomalyco/opencode, `packages/core/src/session/compaction.ts`). Кратко:
+Full description of the algorithm: `GRILLING.md`, step 2 (source:
+anomalyco/opencode, `packages/core/src/session/compaction.ts`). Briefly:
 
-- Триггеры: auto (потолок = окно − 15%, не меньше 16k), overflow (shrink
-  85/70/50/35%), manual `/compact`, background-прекомpute за 60k до потолка.
-- Хвост `keep` (~15k токенов) идёт дословно рядом с резюме.
-- Запрос: вся история как есть + промпт-инструкция (ради prompt-cache);
-  если не влезает — транскрипт с 5 ступенями усечения, свежий обмен не
-  усекается; один NUDGE при незаполненном шаблоне.
-- Фиксированный шаблон резюме: Objective / Requirements / Decisions /
-  Work State (Completed/Active/Blocked) / Next Move / Relevant Files (≤15) /
-  Important Context.
-- Чекпоинт: `<conversation-checkpoint><summary>…</summary>
-  <recent-context>…</recent-context></conversation-checkpoint>`; при наличии
-  старого резюме — update-режим (новое приоритетнее старого).
-- В automaton чекпоинт — тот артефакт, который получает гейт-субагент.
-  Compaction-подсистема сессии — отдельная подсистема, не часть гейта.
-  Нужен ли фоновый прекомpute в MVP — решить на этапе кода.
+- Triggers: auto (ceiling = window − 15%, at least 16k), overflow (shrink
+  85/70/50/35%), manual `/compact`, background precompute 60k before the
+  ceiling.
+- The keep tail (~15k tokens) goes verbatim next to the summary.
+- Request: the whole history as-is + an instruction prompt (for the
+  prompt-cache); if it does not fit — a transcript with 5 clipping levels,
+  the freshest exchange is never clipped; one NUDGE on an unfilled template.
+- Fixed summary template: Objective / Requirements / Decisions / Work State
+  (Completed/Active/Blocked) / Next Move / Relevant Files (≤15) / Important
+  Context.
+- Checkpoint: `<conversation-checkpoint><summary>…</summary>
+  <recent-context>…</recent-context></conversation-checkpoint>`; with an old
+  summary present — update mode (newer takes precedence over older).
+- In automaton the checkpoint is the artifact the gate subagent receives.
+  The session compaction subsystem is a separate subsystem, not part of the
+  gate. Whether background precompute is needed in the MVP — decide at the
+  code stage.
 
-## 6. Субагенты — единый механизм
+## 6. Subagents — one mechanism
 
-Все субагенты — одна механика: **копия сессии + доп-задание (промпт задачи) +
-обязательный формат ответа, который automaton может распарсить**
-(при несоответствии — одно напоминание, затем ошибка).
+All subagents are one mechanism: **a copy of the session + an extra task
+(prompt) + a mandatory answer format automaton can parse** (on a mismatch —
+one reminder, then an error).
 
-- Степень сжатия контекста копии задаётся ролью (гейт — чекпоинт; аналитик —
-  контекст сессии + репозиторий).
-- Модель: та же OpenAI API, что у основной сессии, или другая — настраивается
-  отдельно для каждой роли.
-- Роли: гейт перехода; аналитик (выбор тактик + проверка отчётов);
-  суммаризация; разбор пользовательского запроса (MAIN.md: вопрос/команда,
-  грамматика, проверка ссылок и файлов); проверка безопасности команды (sudo).
+- The degree of compression of the copied context is set by the role (gate —
+  checkpoint; analyst — session context + repository).
+- Model: the same OpenAI API as the main session, or another — configured
+  separately per role.
+- Roles: transition gate; analyst (tactic selection + report checking);
+  summarization; user-request parsing (MAIN.md: question/command, grammar,
+  links and files); command safety check (sudo).
 
-## 7. Аналитик
+## 7. Analyst
 
-- Получает всё, включая MCP; изменение файлов проекта запрещено — писать
-  можно только в `/tmp` (Linux/macOS) / `%TEMP%` (Windows).
-- Выбор: из каталога тактик (метаданные: описание, `applies_when`,
-  параметры). Выдаёт список тактик + параметры + обоснование каждой.
-- Поток: линейная последовательность инстансов тактик; развилки живут внутри
-  тактики (её FSM). Аналитик может вызываться на ходу — добавить тактику в
-  середину потока (с записью в журнал).
-- Подтверждение: по умолчанию пользователь (принять / заменить тактику /
-  отклонить); авто-принятие — опциональный режим, выключен.
+- Receives everything, including MCP; modifying project files is forbidden —
+  writing is allowed only to `/tmp` (Linux/macOS) / `%TEMP%` (Windows).
+- Choice: from the tactic catalog (metadata: description, `applies_when`,
+  parameters). Outputs the list of tactics + parameters + justification for
+  each.
+- Flow: a linear sequence of tactic instances; forks live inside a tactic
+  (its FSM). The analyst can be invoked on the fly — to add a tactic into the
+  middle of the flow (with a journal entry).
+- Confirmation: by default the user (accept / replace tactic / reject);
+  auto-accept — an optional mode, disabled by default.
 
-## 8. Журнал сессии
+## 8. Session journal
 
 - Append-only JSONL: `.automaton/sessions/<session_id>/journal.jsonl`.
-- По журналу должно быть понятно: какие решения принимались и почему
-  (вердикты гейтов, маршруты, причины, решения пользователя, override,
-  режимы); какой поток работы построен (тактики, состояния, переходы);
-  сколько модель тратила времени и попыток на гейтах; какие файлы менялись
-  (события файловых инструментов).
-- Позиция: отладка и аудит человеком, не барьер безопасности; хеш-чейптинг
-  отложен.
+- From the journal it must be clear: which decisions were made and why (gate
+  verdicts, routes, reasons, user decisions, overrides, modes); what work
+  flow was built (tactics, states, transitions); how much time and how many
+  attempts the model spent on gates; which files were changed (file-tool
+  events).
+- Position: debugging and human audit, not a security barrier; hash chaining
+  is deferred.
 
-## 9. MVP (из MAIN.md, зафиксировано 2026-12-13)
+## 9. MVP (from MAIN.md, fixed 2026-12-13)
 
-1. CLI-цикл диалога (терминал, стриминг).
-2. OpenAI-клиент: chat completions + tool calls, настраиваемый базовый URL.
-3. Инструменты LLM: read file, write file, run command (команды — с
-   подтверждением пользователя).
-4. Загрузчик TOML-тактик + FSM-ядро (состояния, переходы, валидация).
-5. Гейты: субагент-вердиктор по чекпоинту (allow / deny+маршрут).
-6. Одна встроенная тактика (fix_bug).
+1. CLI dialogue loop (terminal, streaming).
+2. OpenAI client: chat completions + tool calls, configurable base URL.
+3. LLM tools: read file, write file, run command (commands — with user
+   confirmation).
+4. TOML tactic loader + FSM core (states, transitions, validation).
+5. Gates: subagent verdictor on the checkpoint (allow / deny + route).
+6. One built-in tactic (fix_bug).
 
-Не в MVP: стратегии-селектор автоматически, MCP, sudo, загрузка тактик из
-репозитория, тейджер/аудит-помимо-журнала.
+Not in MVP: automatic strategy selector, MCP, sudo, downloading tactics from
+a repository, ledger/audit beyond the journal.
 
-## 10. Открытые хвосты (решать на этапе кода)
+## 10. Open tails (decide at the code stage)
 
-1. `no_escalate`: поведение при исчерпании лимита (авто-пауза / авто-abort).
-2. Хранение: путь каталога пользовательских тактик; способ поставки
-   встроенных (вкомпилированы / каталог установки).
-3. sudo на Windows (MAIN.md): WSL/Git Bash vs администратор vs только
-   Linux/macOS — решение до реализации фичи.
-4. Фоновый прекомpute compaction в MVP или только ленивая суммаризация.
-5. Лимит обрезки вывода command-гейтов и llm-гейтов (конкретные числа).
+1. `no_escalate`: behavior when the limit is exhausted (auto-pause /
+   auto-abort).
+2. Storage: path of the user tactics directory; delivery of built-in tactics
+   (compiled in / installation directory).
+3. sudo on Windows (MAIN.md): WSL/Git Bash vs administrator vs Linux/macOS
+   only — decide before implementing the feature.
+4. Background precompute compaction in the MVP, or only lazy summarization.
+5. Clipping limits for command-gate and llm-gate output (concrete numbers).
 
-## 11. Этапы после этапа 0
+## 11. Stages after stage 0
 
-| Этап | Что | Результат |
+| Stage | What | Result |
 |---|---|---|
-| 1 | Каркас: cargo, CLI-диалог, OpenAI-клиент (tool calls) | LLM отвечает в терминале |
-| 2 | Инструменты: read/write file, run command + подтверждение | LLM работает с проектом |
-| 3 | FSM-ядро + загрузчик TOML-тактик | тактика как данные |
-| 4 | Гейты: compaction + субагент-вердиктор + маршруты deny | рельсы работают |
-| 5 | Аналитик + стратегии + встроенные тактики | MAIN.md в целом |
-| 6 | MCP-клиент, sudo, загрузка тактик из репозитория | полнота |
+| 1 | Skeleton: cargo, CLI dialogue, OpenAI client (tool calls) | the LLM answers in the terminal |
+| 2 | Tools: read/write file, run command + confirmation | the LLM works with the project |
+| 3 | FSM core + TOML tactic loader | tactic as data |
+| 4 | Gates: compaction + subagent verdictor + deny routes | rails work |
+| 5 | Analyst + strategies + built-in tactics | MAIN.md in general |
+| 6 | MCP client, sudo, downloading tactics from a repository | fullness |
