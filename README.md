@@ -40,8 +40,12 @@ Stage 0 (design) is complete: all decisions are recorded in
 [`docs/GRILLING.md`](docs/GRILLING.md), consolidated in
 [`docs/DESIGN.md`](docs/DESIGN.md); the tactic file format is specified in
 [`docs/TACTIC_FORMAT.md`](docs/TACTIC_FORMAT.md); the vision and MVP scope in
-[`docs/MAIN.md`](docs/MAIN.md). Implementation has not started yet (Rust
-toolchain is not installed on the development machine).
+[`docs/MAIN.md`](docs/MAIN.md).
+
+Stage 1 (harness skeleton) is implemented: CLI dialogue loop with streaming
+and an OpenAI-compatible client (chat completions + tool calls). The
+implementation plan and stage progress are tracked in
+[`PLAN.md`](PLAN.md).
 
 ## Platforms
 
