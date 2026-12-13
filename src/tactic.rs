@@ -412,6 +412,19 @@ mod tests {
     }
 
     #[test]
+    fn manual_test_tactics_load() {
+        // The shipped manual-test tactics must stay valid tactic files.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("manual-test");
+        for (file, id) in [
+            ("fix_calc_bug.toml", "fix_calc_bug"),
+            ("comment_every_line.toml", "comment_every_line"),
+        ] {
+            let tactic = load(&dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e:#}"));
+            assert_eq!(tactic.tactic.id, id);
+        }
+    }
+
+    #[test]
     fn input_default_parses() {
         let tactic = parse(
             r#"

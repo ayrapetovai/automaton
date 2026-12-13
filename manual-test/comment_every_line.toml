@@ -1,26 +1,28 @@
 # Manual-test tactic: force a comment on every line of code.
 #
-# The gates are deliberately strict so the run *proves* the model did the
-# work instead of trusting it:
+# The gate is deliberately strict so the run *proves* the work happened
+# instead of trusting the model:
 #
-#   comment -> done requires BOTH:
-#     - every_line_commented: a checker scans every .py / .c / .go file
-#       under the project root; each non-blank code line must carry a
-#       comment on that same line (`#` for Python, `//` for C and Go;
-#       comment-only and blank lines are fine);
-#     - tests_pass: the test suite still exits 0 — the code is intact, the
-#       model commented it instead of deleting or disabling it.
+#   comment -> done requires every_line_commented: a checker (plain
+#   find + awk — no scripting language needed) scans every .py / .c / .go
+#   file under the project root and each non-blank code line must carry a
+#   comment on that same line (`#` for Python, `//` for C and Go;
+#   comment-only and blank lines are fine).
+#
+# The tactic never asks the model to create anything: the goal says to
+# report an empty project instead of inventing files, so a run against a
+# project without code (or without a test suite) finishes honestly instead
+# of chasing gates.
 #
 # Inputs have defaults (TACTIC_FORMAT.md): repo_root is the directory
-# automaton was started in, test_command runs the stats suite. Override
-# either for another project:
-#   --input repo_root=<abs path> --input test_command="<command>"
+# automaton was started in. Override it for another project:
+#   --input repo_root=<abs path>
 
 [tactic]
 id           = "comment_every_line"
-version      = 1
+version      = 2
 title        = "Comment every line of code"
-description  = "Add a comment to every non-blank line of code in the project; a checker gate proves it and the test suite proves the code still works."
+description  = "Add a comment to every non-blank line of code in the project; a checker gate proves it line by line."
 applies_when = "The project's code should be documented line by line."
 entry        = "comment"
 
@@ -28,11 +30,6 @@ entry        = "comment"
 type        = "path"
 default     = "."
 description = "Path to the project directory (holds the source files); defaults to the directory automaton was started in."
-
-[inputs.test_command]
-type        = "string"
-default     = "python3 test_stats.py"
-description = "Command that runs the project's test suite, e.g. `python3 test_stats.py`."
 
 [[state]]
 id    = "comment"
@@ -43,28 +40,22 @@ Add a comment to EVERY non-blank line of code in the source files under the
 project root (.py, .c and .go files): after each line of code, on that same
 line, write a comment explaining what the line does — use `#` for Python and
 `//` for C and Go. Comment-only lines and blank lines need nothing. Do not
-delete, disable, reorder, or reformat any code — comment it. When done, run
-the test suite and confirm it still passes.
+delete, disable, reorder, or reformat any code — comment it. If the project
+contains no such files, or there is nothing left to comment, say so plainly
+in your report instead of creating new files.
 """
 
 [[transition]]
 from  = "comment"
 to    = "done"
 
-  # Every non-blank code line carries a comment (the checker scans all
-  # .py / .c / .go files under the project root; a line that is not blank,
-  # not comment-only, and contains no comment marker is uncommented).
+  # Every non-blank code line carries a comment. The checker walks all
+  # .py / .c / .go files under the project root (find + awk only); a line
+  # that is not blank and contains no comment marker is reported as
+  # file:line, and the gate closes while any are reported.
   [[transition.gate]]
   type        = "command"
   name        = "every_line_commented"
-  command     = '''python3 -c "import sys,glob; marks={'py':'#','c':'//','go':'//'}; bad=['%s:%d' % (f,i+1) for ext,m in marks.items() for f in sorted(glob.glob('**/*.'+ext,recursive=True)) for i,l in enumerate(open(f).read().splitlines()) if l.strip() and not l.lstrip().startswith(m) and m not in l]; print('uncommented:', bad or 'none'); sys.exit(1 if bad else 0)"'''
+  command     = '''out=$(find . \( -name '*.py' -o -name '*.c' -o -name '*.go' \) -print0 | xargs -0 awk 'FNR==1{m=(FILENAME ~ /\.py$/)?"#":"//"} {t=$0; gsub(/[ \t]/,"",t); if(t!="" && index($0,m)==0) print FILENAME":"FNR}' 2>/dev/null); if [ -n "$out" ]; then echo "uncommented:"; echo "$out"; exit 1; fi; echo "uncommented: none"'''
   cwd         = "{inputs.repo_root}"
   timeout_sec = 60
-
-  # The code is intact: the suite is green (commenting must not break it).
-  [[transition.gate]]
-  type        = "command"
-  name        = "tests_pass"
-  command     = "{inputs.test_command}"
-  cwd         = "{inputs.repo_root}"
-  timeout_sec = 120

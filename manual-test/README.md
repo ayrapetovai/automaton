@@ -205,21 +205,17 @@ the final `session_end`. This is the audit trail that the work really happened.
 ## Second manual test — comment every line
 
 `comment_every_line.toml` is a smaller, language-agnostic harness: one task
-state whose only transition out is gated by
+state whose only transition out is gated by `every_line_commented` — a
+checker (plain `find` + `awk`, no scripting language needed) that scans
+every `.py` / `.c` / `.go` file under `repo_root` and requires a comment on
+each non-blank code line (`#` for Python, `//` for C/Go).
 
-- `every_line_commented` — a checker scans every `.py` / `.c` / `.go` file
-  under `repo_root` and requires a comment on each non-blank code line
-  (`#` for Python, `//` for C/Go);
-- `tests_pass` — the suite must still exit 0, so the model cannot pass by
-  commenting code *out* instead of commenting it.
-
-It was run against a scratch polyglot project (`/tmp/some-test-project`:
-bubble sort in Python and C, a small Go web server, plus a `stats.py` /
-`test_stats.py` pair providing the suite for the second gate). The tactic's
-inputs carry defaults (`repo_root` = the directory automaton is started in,
-`test_command` = `python3 test_stats.py`), so no `--input` is needed when
-you start automaton inside the project; override them to point the tactic
-at another project:
+The tactic never asks the model to create anything: the goal says to report
+an empty project instead of inventing files, so a run against a project
+without code finishes honestly instead of chasing gates. The `repo_root`
+input defaults to the directory automaton is started in, so no `--input` is
+needed when you start automaton inside the project; override it to point
+the tactic at another project:
 
 ```bash
 cd /tmp/some-test-project && printf 'Comment every line of code in this project.\n' | \
@@ -231,11 +227,12 @@ cd /tmp/some-test-project && printf 'Comment every line of code in this project.
 ```
 
 The directory automaton starts in matters: with the default `repo_root`,
-the gates and the file tools work on exactly that directory.
+the gate and the file tools work on exactly that directory.
 
 A passing run: the FSM enters `comment`, the model comments ~90 lines across
-five files, `state_done` is checked against both gates, and it reaches
-`done`. The work is verifiable after the fact — run the checker command
-from the tactic (it prints `uncommented: none` and exits 0), run the suite,
-and diff each file against its pre-run copy with comments stripped: only
-comments were added.
+five files, `state_done` is checked against the checker gate, and it reaches
+`done`. The work is verifiable after the fact — run the checker command from
+the tactic (it prints `uncommented: none` and exits 0) and diff each file
+against its pre-run copy with comments stripped: only comments were added.
+(There is no test gate by design: "the code is intact" rests on the goal's
+instructions, while the checker proves every line carries a comment.)
