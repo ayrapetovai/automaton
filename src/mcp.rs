@@ -560,4 +560,121 @@ env = { KEY = "value" }
         assert_eq!(page.tools[0].input_schema["type"], "object");
         assert_eq!(page.next_cursor.as_deref(), Some("page-2"));
     }
+
+    /// A mock MCP server written in sh: serves two pages of tools (the
+    /// second only after `nextCursor` was followed) and answers
+    /// `tools/call` with a fixed text result.
+    #[cfg(unix)]
+    fn paged_mock_script() -> &'static str {
+        r#"
+pages=0
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+    case "$line" in
+        *'"method":"initialize"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"mock","version":"0"}}}\n' "$id"
+            ;;
+        *'"method":"tools/list"'*)
+            pages=$((pages+1))
+            if [ "$pages" -eq 1 ]; then
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"alpha","description":"","inputSchema":{}}],"nextCursor":"page-2"}}\n' "$id"
+            else
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"beta","description":"","inputSchema":{}}]}}\n' "$id"
+            fi
+            ;;
+        *'"method":"tools/call"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"mock result"}]}}\n' "$id"
+            ;;
+    esac
+done
+"#
+    }
+
+    #[cfg(unix)]
+    fn mock_config(name: &str) -> ServerConfig {
+        ServerConfig {
+            name: name.to_string(),
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), paged_mock_script().to_string()],
+            env: Default::default(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_request_is_answered_or_the_handshake_dies() {
+        // The mock sends an unsolicited request at initialize and only then
+        // answers initialize — after the client's reply to the request
+        // arrives. Without the -32601 reply (GRILLING 6.3/6.8) the two sides
+        // deadlock: the client times out and the handshake fails.
+        let script = r#"
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+    case "$line" in
+        *'"method":"initialize"'*)
+            printf '{"jsonrpc":"2.0","id":"srv-1","method":"ping","params":{}}\n'
+            IFS= read -r reply
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"mock","version":"0"}}}\n' "$id"
+            ;;
+        *'"method":"tools/list"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+            ;;
+    esac
+done
+"#;
+        let config = ServerConfig {
+            name: "strict".to_string(),
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script.to_string()],
+            env: Default::default(),
+        };
+        let mut server = Server::start(config).await.unwrap();
+        assert!(server.tools().is_empty());
+        server.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_list_follows_pagination_and_calls_work() {
+        let mut server = Server::start(mock_config("paged")).await.unwrap();
+        // The second page is only fetched after the first `nextCursor`.
+        let names: Vec<_> = server.tools().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "beta"]);
+
+        let outcome = server.call_tool("alpha", json!({})).await.unwrap();
+        assert_eq!(outcome.text, "mock result");
+        assert!(!outcome.is_error);
+
+        server.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manager_deduplicates_collisions_and_resolves_calls() {
+        // Two servers under the same name: every full tool name collides
+        // after sanitization; the first definition wins (GRILLING 6.4).
+        let mut manager = Manager::start(vec![
+            mock_config("srv"),
+            mock_config("srv"),
+        ])
+        .await;
+        let defs = manager.tool_defs();
+        let names: Vec<_> = defs
+            .iter()
+            .map(|def| def.function.name.as_str())
+            .collect();
+        assert_eq!(names, ["mcp__srv__alpha", "mcp__srv__beta"]);
+
+        // resolve returns the server and the tool's original name.
+        assert_eq!(
+            manager.resolve("mcp__srv__alpha"),
+            Some(("srv".to_string(), "alpha".to_string()))
+        );
+        assert_eq!(manager.resolve("mcp__nope__alpha"), None);
+
+        let outcome = manager.call_resolved("srv", "alpha", json!({})).await.unwrap();
+        assert_eq!(outcome.text, "mock result");
+
+        manager.shutdown().await;
+    }
 }
