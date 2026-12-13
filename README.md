@@ -1,0 +1,52 @@
+# automaton
+
+A text-interface harness for managing LLM-driven code writing, written in
+Rust. Automaton drives the dialogue with the LLM over the OpenAI API itself,
+provides the LLM with tools (read/edit files, run commands), and keeps the
+work inside an explicit finite state machine instead of letting the model
+freestyle.
+
+## Idea
+
+The program manages the process of writing code with an LLM. A finite state
+machine is built from accompanying files: **states are tasks**, **transitions
+are LLM actions**, and **gates** on transitions check whether the transition
+is allowed.
+
+- **Tactic** — states, gates and transitions described in a single TOML
+  file. Users create tactics or download them from a repository; the main
+  general-purpose tactics ship with the program.
+- **Strategy** — a set of tactics (e.g. "develop a web service in Java",
+  "fix a bug"). Additional tactics can be attached on the fly: a separate
+  analyst subagent inspects the repository and picks them while the task
+  runs.
+- **Gates** — each gate is checked by a subagent: a copy of the session with
+  a compressed context (the same summarization the opencode agent performs).
+  The subagent returns a verdict plus a route: allow, deny with a correction
+  back to the LLM, or deny with escalation to the user.
+- **Mandatory MCP calls** — a tactic can require a specific MCP tool call;
+  if the LLM did the work on its own instead, the gate does not open.
+
+## Goals
+
+- Higher code quality and less code volume.
+- Right tools and approaches for writing code.
+- An interview with the user at decision forks.
+- Even the dumbest LLM should be amplified by this program.
+
+## Status
+
+Stage 0 (design) is complete: all decisions are recorded in
+[`docs/GRILLING.md`](docs/GRILLING.md), consolidated in
+[`docs/DESIGN.md`](docs/DESIGN.md); the tactic file format is specified in
+[`docs/TACTIC_FORMAT.md`](docs/TACTIC_FORMAT.md); the vision and MVP scope in
+[`docs/MAIN.md`](docs/MAIN.md). Implementation has not started yet (Rust
+toolchain is not installed on the development machine).
+
+## Platforms
+
+Linux, Windows, macOS. Distribution: a statically linked binary.
+
+## License
+
+TBD.
