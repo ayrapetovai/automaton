@@ -15,10 +15,10 @@
 //! Styling scope (GRILLING 7.2): headings bold + accent, emphasis bold/italic,
 //! inline code reverse video, links underlined, lists with bullets + indent,
 //! blockquotes dimmed with a bar, rules dimmed. **Code blocks render plain**
-//! (syntax highlighting deferred — syntect is a heavy dependency); **GFM tables
-//! are deferred** (they need an extension and an AST model) — table source
-//! renders as plain text. Inline HTML tags are dropped (a terminal cannot show
-//! them; the text between the tags is kept).
+//! (syntax highlighting deferred — stage 8B). GFM tables render as box tables
+//! (stage 8A: dim borders, bold header, per-column alignment, in-cell
+//! wrapping). Inline HTML tags are dropped (a terminal cannot show them; the
+//! text between the tags is kept).
 //!
 //! Rendering is active only when stdout is a terminal, `NO_COLOR` is unset and
 //! `--no-markdown` was not passed (GRILLING 7.4); piped output stays plain.
@@ -26,7 +26,7 @@
 //! emitted line is word-wrapped at the terminal width, so no line ever exceeds
 //! the width and the cursor accounting for the redraw stays correct (7.3).
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 /// Style bits of a rendered segment.
@@ -60,6 +60,7 @@ pub fn render(text: &str, width: usize, styled: bool) -> Output {
         inline: Vec::new(),
         lists: Vec::new(),
         items: Vec::new(),
+        table: None,
         segs: Vec::new(),
         in_code: false,
         in_html: false,
@@ -90,6 +91,30 @@ struct ItemCtx {
     marker_used: bool,
 }
 
+/// An open table (stage 8A). The parser normalises ragged rows: every row
+/// carries exactly `alignments.len()` cells (short rows are padded with empty
+/// cells, extra cells dropped), so the renderer trusts that shape.
+struct TableCtx {
+    /// Per-column alignment from `Tag::Table`.
+    alignments: Vec<Alignment>,
+    /// Rows collected so far, in order.
+    rows: Vec<TableRow>,
+    /// The row currently being collected.
+    cur_row: Vec<Vec<(u8, String)>>,
+    /// The cell currently being collected (None outside a cell); its inline
+    /// content uses the same styled-segment shape as paragraphs, so inline
+    /// code / emphasis inside cells keep working.
+    cur_cell: Option<Vec<(u8, String)>>,
+    /// Whether the row currently being collected is the header row.
+    in_head: bool,
+}
+
+/// One collected table row: its cells' segments and whether it is the header.
+struct TableRow {
+    cells: Vec<Vec<(u8, String)>>,
+    head: bool,
+}
+
 struct Renderer {
     width: usize,
     styled: bool,
@@ -106,6 +131,8 @@ struct Renderer {
     inline: Vec<u8>,
     lists: Vec<ListCtx>,
     items: Vec<ItemCtx>,
+    /// The open table, if any (stage 8A).
+    table: Option<TableCtx>,
     /// Segments of the physical line being built.
     segs: Vec<(u8, String)>,
     /// Inside a code block: text goes to `pending_code`, rendered plain.
@@ -120,7 +147,7 @@ struct Renderer {
 
 impl Renderer {
     fn run(&mut self, text: &str) {
-        for event in Parser::new_ext(text, Options::empty()) {
+        for event in Parser::new_ext(text, Options::ENABLE_TABLES) {
             match event {
                 Event::Start(Tag::Paragraph) => self.start_block(),
                 Event::Start(Tag::Heading { .. }) => {
@@ -168,6 +195,33 @@ impl Renderer {
                         marker_used: false,
                     });
                 }
+                // Tables (stage 8A): rows and cells are collected into the
+                // table context; inline content routes into the open cell.
+                Event::Start(Tag::Table(alignments)) => {
+                    self.start_block();
+                    self.table = Some(TableCtx {
+                        alignments,
+                        rows: Vec::new(),
+                        cur_row: Vec::new(),
+                        cur_cell: None,
+                        in_head: false,
+                    });
+                }
+                Event::Start(Tag::TableHead) => {
+                    if let Some(t) = self.table.as_mut() {
+                        t.in_head = true;
+                    }
+                }
+                Event::Start(Tag::TableRow) => {
+                    if let Some(t) = self.table.as_mut() {
+                        t.cur_row = Vec::new();
+                    }
+                }
+                Event::Start(Tag::TableCell) => {
+                    if let Some(t) = self.table.as_mut() {
+                        t.cur_cell = Some(Vec::new());
+                    }
+                }
                 Event::Start(Tag::Strong) => self.inline.push(BOLD),
                 Event::Start(Tag::Emphasis) => self.inline.push(ITALIC),
                 Event::Start(Tag::Link { .. }) => self.inline.push(UNDERLINE),
@@ -211,6 +265,39 @@ impl Renderer {
                     self.depth -= 1;
                     self.items.pop();
                 }
+                Event::End(TagEnd::TableCell) => {
+                    if let Some(t) = self.table.as_mut() {
+                        if let Some(cell) = t.cur_cell.take() {
+                            t.cur_row.push(cell);
+                        }
+                    }
+                }
+                Event::End(TagEnd::TableRow) => {
+                    if let Some(t) = self.table.as_mut() {
+                        let cells = std::mem::take(&mut t.cur_row);
+                        let head = t.in_head;
+                        t.rows.push(TableRow { cells, head });
+                    }
+                }
+                Event::End(TagEnd::TableHead) => {
+                    if let Some(t) = self.table.as_mut() {
+                        // 0.13.6 emits the header's cells directly under
+                        // TableHead (no TableRow wrapper); a nested TableRow
+                        // would already have pushed the row, so an empty
+                        // cur_row means "already collected".
+                        if !t.cur_row.is_empty() {
+                            let cells = std::mem::take(&mut t.cur_row);
+                            t.rows.push(TableRow { cells, head: true });
+                        }
+                        t.in_head = false;
+                    }
+                }
+                Event::End(TagEnd::Table) => {
+                    self.depth -= 1;
+                    if let Some(ctx) = self.table.take() {
+                        self.render_table(ctx);
+                    }
+                }
                 Event::End(TagEnd::Strong) => self.pop_inline(BOLD),
                 Event::End(TagEnd::Emphasis) => self.pop_inline(ITALIC),
                 Event::End(TagEnd::Link) => self.pop_inline(UNDERLINE),
@@ -226,12 +313,24 @@ impl Renderer {
                         self.pending_html.push_str(&t);
                     } else {
                         let style = self.ctx_style();
-                        self.segs.push((style, t.to_string()));
+                        if let Some(cell) =
+                            self.table.as_mut().and_then(|t| t.cur_cell.as_mut())
+                        {
+                            cell.push((style, t.to_string()));
+                        } else {
+                            self.segs.push((style, t.to_string()));
+                        }
                     }
                 }
                 Event::Code(c) => {
                     let style = self.ctx_style() | REVERSE;
-                    self.segs.push((style, c.to_string()));
+                    if let Some(cell) =
+                        self.table.as_mut().and_then(|t| t.cur_cell.as_mut())
+                    {
+                        cell.push((style, c.to_string()));
+                    } else {
+                        self.segs.push((style, c.to_string()));
+                    }
                 }
                 // Html block lines include their newline (pulldown-cmark).
                 Event::Html(h) => {
@@ -255,9 +354,9 @@ impl Renderer {
                     let w = self.width.saturating_sub(self.quote_depth * 2).max(1);
                     self.lines.push(format!("{bar}{}", dim(&"─".repeat(w), self.styled)));
                 }
-                // Extension-only events (tables, footnotes, math, strikethrough)
-                // are not emitted with `Options::empty()`; anything unexpected
-                // is ignored rather than crashing the dialogue.
+                // Extension events that are not enabled (footnotes, math,
+                // strikethrough …) are not emitted; anything unexpected is
+                // ignored rather than crashing the dialogue.
                 _ => {}
             }
         }
@@ -380,6 +479,132 @@ impl Renderer {
         if !chunk.is_empty() {
             self.lines.push(format!("{bar}{chunk}"));
         }
+    }
+
+    /// Renders a collected table as a box table (stage 8A): dim borders, a
+    /// bold header, per-column alignment, and in-cell wrapping — a cell wider
+    /// than its column wraps inside it (the row grows to its tallest cell).
+    /// Columns shrink (widest first) until the table fits the available width;
+    /// a table too wide even for width-1 columns (many columns on a very
+    /// narrow terminal) degrades to plain wrapped text lines, so the width
+    /// invariant (GRILLING 7.3) always holds.
+    fn render_table(&mut self, ctx: TableCtx) {
+        let n = ctx.alignments.len();
+        if n == 0 {
+            return;
+        }
+        let avail = self.width.saturating_sub(self.quote_depth * 2).max(1);
+        // A border row is Σ(col_w + 2) plus n + 1 separators; its minimum at
+        // width-1 columns is 4n + 1.
+        let fits = |col_w: &[usize]| {
+            col_w.iter().map(|w| w + 2).sum::<usize>() + n + 1
+        };
+        let bar = self.quote_bar();
+
+        // Column widths: the widest cell content per column, at least 1.
+        let mut col_w: Vec<usize> = vec![1; n];
+        for row in &ctx.rows {
+            for (i, cell) in row.cells.iter().enumerate().take(n) {
+                let w: usize = cell.iter().map(|(_, t)| disp_width(t)).sum();
+                col_w[i] = col_w[i].max(w);
+            }
+        }
+
+        if 4 * n + 1 > avail {
+            // Degenerate: even width-1 columns do not fit — render the rows
+            // as plain wrapped text lines (no borders).
+            for row in &ctx.rows {
+                let mut segs: Vec<(u8, String)> = Vec::new();
+                for (i, cell) in row.cells.iter().enumerate().take(n) {
+                    if i > 0 {
+                        segs.push((0, "  ".to_string()));
+                    }
+                    for (bits, t) in cell {
+                        let bits = if row.head { *bits | BOLD } else { *bits };
+                        segs.push((bits, t.clone()));
+                    }
+                }
+                for phys in wrap_segs(&segs, avail) {
+                    self.lines.push(format!("{bar}{}", serialize(&phys, self.styled)));
+                }
+            }
+            return;
+        }
+
+        // Shrink the widest column until the table fits (in-cell wrapping
+        // keeps every column usable down to width 1).
+        while fits(&col_w) > avail {
+            let mut widest = 0;
+            for i in 1..n {
+                if col_w[i] > col_w[widest] {
+                    widest = i;
+                }
+            }
+            if col_w[widest] <= 1 {
+                break;
+            }
+            col_w[widest] -= 1;
+        }
+
+        // Border rows: ┌───┬────┐ / ├───┼────┤ / └───┴────┘ (dimmed).
+        let hline = |left: char, mid: char, right: char| -> String {
+            let spans: Vec<String> = col_w.iter().map(|w| "─".repeat(w + 2)).collect();
+            format!("{left}{}{right}", spans.join(&mid.to_string()))
+        };
+        self.lines.push(format!("{bar}{}", dim(&hline('┌', '┬', '┐'), self.styled)));
+
+        for row in &ctx.rows {
+            // Wrap each cell at its column width; header cells are bold.
+            let wrapped: Vec<Vec<Vec<(u8, String)>>> = (0..n)
+                .map(|i| {
+                    let cell: Vec<(u8, String)> = row
+                        .cells
+                        .get(i)
+                        .map(|c| {
+                            c.iter()
+                                .map(|(b, t)| (if row.head { *b | BOLD } else { *b }, t.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    wrap_segs(&cell, col_w[i])
+                })
+                .collect();
+            let height = wrapped.iter().map(|w| w.len()).max().unwrap_or(1);
+            for k in 0..height {
+                let mut line = String::new();
+                line.push('│');
+                for (i, cell_lines) in wrapped.iter().enumerate() {
+                    line.push(' ');
+                    match cell_lines.get(k) {
+                        Some(segs) => {
+                            let vis: usize = segs.iter().map(|(_, t)| disp_width(t)).sum();
+                            let pad = col_w[i].saturating_sub(vis);
+                            let (lp, rp) = match ctx.alignments[i] {
+                                Alignment::Right => (pad, 0),
+                                Alignment::Center => {
+                                    let l = pad / 2;
+                                    (l, pad - l)
+                                }
+                                _ => (0, pad),
+                            };
+                            line.push_str(&" ".repeat(lp));
+                            line.push_str(&serialize(segs, self.styled));
+                            line.push_str(&" ".repeat(rp));
+                        }
+                        None => {
+                            line.push_str(&" ".repeat(col_w[i]));
+                        }
+                    }
+                    line.push(' ');
+                    line.push('│');
+                }
+                self.lines.push(format!("{bar}{line}"));
+            }
+            if row.head {
+                self.lines.push(format!("{bar}{}", dim(&hline('├', '┼', '┤'), self.styled)));
+            }
+        }
+        self.lines.push(format!("{bar}{}", dim(&hline('└', '┴', '┘'), self.styled)));
     }
 
 }
@@ -1011,5 +1236,152 @@ mod tests {
     #[test]
     fn streaming_a_growing_list_is_stable() {
         assert_stream_matches_one_shot("- one\n- two\n- three\n", 30, false);
+    }
+
+    // ---- GFM tables (stage 8A) ----
+
+    #[test]
+    fn tables_render_a_box() {
+        let md = "| a | bb |\n|---|---|\n| c | d |";
+        let out = render(md, 40, false);
+        assert_eq!(
+            out.lines,
+            vec![
+                "┌───┬────┐",
+                "│ a │ bb │",
+                "├───┼────┤",
+                "│ c │ d  │",
+                "└───┴────┘",
+            ]
+        );
+    }
+
+    #[test]
+    fn table_alignment_right_and_center() {
+        let md = "| aaa | bbb | ccc |\n|:----|----:|:---:|\n| x | y | z |";
+        let out = render(md, 40, false);
+        // Columns are 3 wide: left keeps the content left, right pushes it
+        // right, center splits the padding (each cell adds a space per side).
+        assert_eq!(out.lines[1], "│ aaa │ bbb │ ccc │");
+        assert_eq!(out.lines[3], "│ x   │   y │  z  │");
+    }
+
+    #[test]
+    fn table_header_is_bold_and_borders_dim() {
+        let md = "| a | b |\n|---|---|\n| c | d |";
+        let out = render(md, 40, true);
+        assert!(out.lines[0].contains("\x1b[2m"), "top border not dimmed");
+        assert!(out.lines[1].contains("\x1b[1m"), "header not bold");
+        assert!(!out.lines[3].contains("\x1b[1m"), "body row must not be bold");
+        assert!(!out.lines[3].contains("\x1b[2m"), "body row must not be dim");
+    }
+
+    #[test]
+    fn table_inline_code_in_cell_keeps_reverse_video() {
+        let md = "| a | b |\n|---|---|\n| `x` | d |";
+        let out = render(md, 40, true);
+        assert!(out.lines[3].contains("\x1b[7m"), "inline code in cell not reversed");
+        assert!(strip_ansi(&out.lines[3]).contains('x'));
+    }
+
+    #[test]
+    fn table_wraps_in_cell_and_grows_the_row() {
+        // The description column is far wider than the terminal: it shrinks
+        // and its content wraps inside the cell; the row grows to the tallest
+        // cell and every line stays within the width.
+        let md = "| name | desc |\n|---|---|\n| alpha | one two three four five six seven |";
+        let out = render(md, 20, false);
+        for l in &out.lines {
+            assert!(disp_width(l) <= 20, "line exceeds width: {l:?}");
+        }
+        assert!(out.lines.len() > 5, "the row did not wrap: {:#?}", out.lines);
+        assert!(
+            out.lines.iter().any(|l| l.contains("one two")),
+            "missing wrapped cell line: {:#?}",
+            out.lines
+        );
+        assert!(out.lines.last().unwrap().starts_with('└'), "missing bottom border");
+    }
+
+    #[test]
+    fn table_never_exceeds_terminal_width() {
+        // Width sweep: normal fitting, forced shrinking, and the degenerate
+        // many-columns-on-a-narrow-terminal case (plain wrapped text lines).
+        let md = "| a | b | c | d | e |\n|---|---|---|---|---|\n| 1 | very long cell content here | 3 | 4 | 5 |";
+        for width in [5usize, 8, 12, 20, 40] {
+            let out = render(md, width, false);
+            assert!(!out.lines.is_empty(), "width {width}: no lines");
+            for l in &out.lines {
+                assert!(disp_width(l) <= width, "width {width}: line exceeds: {l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn table_ragged_rows_are_padded() {
+        // The parser normalises ragged rows: a short row gets empty cells.
+        let md = "| a | b | c |\n|---|---|---|\n| 1 |";
+        let out = render(md, 40, false);
+        assert_eq!(out.lines[3], "│ 1 │   │   │");
+    }
+
+    #[test]
+    fn table_empty_cells() {
+        let md = "|  | b |\n|---|---|\n| c |  |";
+        let out = render(md, 40, false);
+        assert_eq!(out.lines[3], "│ c │   │");
+    }
+
+    #[test]
+    fn table_cjk_columns_are_width_correct() {
+        let md = "| 名前 | 個数 |\n|---|---|\n| りんご | 3 |";
+        let out = render(md, 40, false);
+        for l in &out.lines {
+            assert!(disp_width(l) <= 40, "line exceeds width: {l:?}");
+        }
+        // りんご is 6 columns; 3 is left-aligned in its 4-column column.
+        assert_eq!(out.lines[3], "│ りんご │ 3    │");
+    }
+
+    #[test]
+    fn table_plain_mode_has_no_ansi() {
+        let md = "| a | b |\n|:--|--:|\n| `x` | **y** |";
+        let out = render(md, 40, false);
+        for l in &out.lines {
+            assert!(!l.contains('\x1b'), "plain mode emitted an escape: {l:?}");
+        }
+    }
+
+    #[test]
+    fn table_in_blockquote_gets_the_bar() {
+        let md = "> | a | b |\n> |---|---|\n> | c | d |";
+        let out = render(md, 40, false);
+        assert!(!out.lines.is_empty());
+        for l in &out.lines {
+            assert!(l.starts_with("│ "), "missing quote bar: {l:?}");
+        }
+    }
+
+    #[test]
+    fn table_is_separated_from_the_next_block() {
+        let md = "| a |\n|---|\n| 1 |\n\nAfter.";
+        let out = render(md, 40, false);
+        let idx = out.lines.iter().position(|l| l == "After.").expect("no After line");
+        assert_eq!(out.lines[idx - 1], "", "no blank separator after the table");
+    }
+
+    #[test]
+    fn table_streaming_matches_one_shot() {
+        let md = "Here is a table:\n\n| name | qty |\n|---|---:|\n| apple | 3 |\n| pear | 12 |\n\nDone.";
+        // The table forms mid-stream (paragraph text flips into a box when
+        // the delimiter row arrives) — the redraw protocol must absorb it.
+        assert_stream_matches_one_shot(md, 40, true);
+        assert_stream_matches_one_shot(md, 40, false);
+    }
+
+    #[test]
+    fn table_streaming_with_a_growing_row() {
+        let md = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+        assert_stream_matches_one_shot(md, 30, true);
     }
 }
