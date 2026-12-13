@@ -11,9 +11,10 @@
 #     - tests_pass: the test suite still exits 0 — the code is intact, the
 #       model commented it instead of deleting or disabling it.
 #
-# Inputs are filled from the command line:
-#   --input repo_root=<abs path to the project>
-#   --input test_command="python3 test_stats.py"
+# Inputs have defaults (TACTIC_FORMAT.md): repo_root is the directory
+# automaton was started in, test_command runs the stats suite. Override
+# either for another project:
+#   --input repo_root=<abs path> --input test_command="<command>"
 
 [tactic]
 id           = "comment_every_line"
@@ -25,12 +26,12 @@ entry        = "comment"
 
 [inputs.repo_root]
 type        = "path"
-required    = true
-description = "Path to the project directory (holds the source files)."
+default     = "."
+description = "Path to the project directory (holds the source files); defaults to the directory automaton was started in."
 
 [inputs.test_command]
 type        = "string"
-required    = true
+default     = "python3 test_stats.py"
 description = "Command that runs the project's test suite, e.g. `python3 test_stats.py`."
 
 [[state]]

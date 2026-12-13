@@ -54,8 +54,27 @@ pub struct InputParam {
     pub kind: String,
     #[serde(default)]
     pub required: bool,
+    /// Fallback value used when neither the user (`--input`) nor the
+    /// analyst supplies one; activation seeds it into the resolved
+    /// inputs (TACTIC_FORMAT.md).
+    #[serde(default)]
+    pub default: Option<String>,
     #[serde(default)]
     pub description: String,
+}
+
+/// Seeds the tactic's input defaults into the resolved inputs map: a key
+/// that is already present (`--input` value, the analyst's parameter)
+/// wins; a missing key falls back to its input's `default`, if any.
+pub fn seed_defaults(
+    inputs: &HashMap<String, InputParam>,
+    resolved: &mut HashMap<String, String>,
+) {
+    for (name, input) in inputs {
+        if let Some(value) = &input.default {
+            resolved.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -390,6 +409,86 @@ mod tests {
     #[test]
     fn missing_file_is_an_error() {
         assert!(load(Path::new("/nonexistent/automaton-tactic.toml")).is_err());
+    }
+
+    #[test]
+    fn input_default_parses() {
+        let tactic = parse(
+            r#"
+[tactic]
+id    = "t"
+title = "Minimal"
+entry = "a"
+
+[inputs.x]
+type    = "string"
+default = "d"
+
+[[state]]
+id = "a"
+
+[[transition]]
+from = "a"
+to   = "done"
+"#,
+        )
+        .unwrap();
+        assert_eq!(tactic.inputs["x"].default.as_deref(), Some("d"));
+        // An input without `default` keeps None (no fallback).
+        let tactic = parse(
+            r#"
+[tactic]
+id    = "t"
+title = "Minimal"
+entry = "a"
+
+[inputs.x]
+type = "string"
+
+[[state]]
+id = "a"
+
+[[transition]]
+from = "a"
+to   = "done"
+"#,
+        )
+        .unwrap();
+        assert_eq!(tactic.inputs["x"].default, None);
+    }
+
+    #[test]
+    fn seed_defaults_fills_missing_and_keeps_explicit() {
+        let mut inputs = HashMap::new();
+        inputs.insert(
+            "repo_root".to_string(),
+            InputParam {
+                kind: "path".to_string(),
+                required: false,
+                default: Some(".".to_string()),
+                description: String::new(),
+            },
+        );
+        inputs.insert(
+            "token".to_string(),
+            InputParam {
+                kind: "string".to_string(),
+                required: true,
+                default: None,
+                description: String::new(),
+            },
+        );
+        // A missing key falls back to its default ...
+        let mut resolved = HashMap::new();
+        seed_defaults(&inputs, &mut resolved);
+        assert_eq!(resolved.get("repo_root").map(String::as_str), Some("."));
+        // ... an input without a default is left alone ...
+        assert!(!resolved.contains_key("token"));
+        // ... and an already-present value (explicit --input or the
+        // analyst's) is never overwritten.
+        resolved.insert("repo_root".to_string(), "/elsewhere".to_string());
+        seed_defaults(&inputs, &mut resolved);
+        assert_eq!(resolved.get("repo_root").map(String::as_str), Some("/elsewhere"));
     }
 
     #[test]

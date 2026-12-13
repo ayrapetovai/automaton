@@ -215,8 +215,11 @@ state whose only transition out is gated by
 
 It was run against a scratch polyglot project (`/tmp/some-test-project`:
 bubble sort in Python and C, a small Go web server, plus a `stats.py` /
-`test_stats.py` pair providing the suite for the second gate). The tactic
-takes any project — point `repo_root` at it and give it a test command:
+`test_stats.py` pair providing the suite for the second gate). The tactic's
+inputs carry defaults (`repo_root` = the directory automaton is started in,
+`test_command` = `python3 test_stats.py`), so no `--input` is needed when
+you start automaton inside the project; override them to point the tactic
+at another project:
 
 ```bash
 cd /tmp/some-test-project && printf 'Comment every line of code in this project.\n' | \
@@ -224,10 +227,11 @@ cd /tmp/some-test-project && printf 'Comment every line of code in this project.
   AUTOMATON_BASE_URL=http://169.254.160.204:47832/v1 \
   AUTOMATON_MODEL=qwen4-35b-a3b-ud-q4_k_xl \
   /home/artem/code/automaton/target/debug/automaton \
-  --tactic /home/artem/code/automaton/manual-test/comment_every_line.toml \
-  --input "repo_root=$PWD" \
-  --input "test_command=python3 test_stats.py"
+  --tactic /home/artem/code/automaton/manual-test/comment_every_line.toml
 ```
+
+The directory automaton starts in matters: with the default `repo_root`,
+the gates and the file tools work on exactly that directory.
 
 A passing run: the FSM enters `comment`, the model comments ~90 lines across
 five files, `state_done` is checked against both gates, and it reaches

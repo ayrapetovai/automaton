@@ -225,12 +225,18 @@ fn activate_tactic(path: &Path, config: &Config, session: &mut Session) -> Resul
 }
 
 /// Activates a parsed tactic with the given resolved inputs (the `--input`
-/// values, or the analyst's parameters); validates the required inputs.
+/// values, or the analyst's parameters); seeds the tactic's input defaults
+/// for anything not supplied, then validates the required inputs.
 fn activate(
     loaded: tactic::Tactic,
-    inputs: std::collections::HashMap<String, String>,
+    mut inputs: std::collections::HashMap<String, String>,
     session: &mut Session,
 ) -> Result<TacticRuntime> {
+    // Input defaults (TACTIC_FORMAT.md): `--input` values and the
+    // analyst's parameters win; a missing key falls back to the
+    // tactic's default, if it declares one.
+    tactic::seed_defaults(&loaded.inputs, &mut inputs);
+
     // Every required input must be filled before the workflow starts
     // (TACTIC_FORMAT.md: inputs are filled by the analyst or the user).
     let mut missing: Vec<&str> = loaded

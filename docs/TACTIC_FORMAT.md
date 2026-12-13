@@ -31,6 +31,15 @@ description = "Bug report text or reproduction steps."
 type        = "path"
 required    = true
 
+# An input may carry a `default` instead of being required: activation
+# seeds it into the resolved inputs, so gates resolve `{inputs.*}` without
+# the user passing --input (an explicit --input value, or the analyst's
+# parameter, always wins over the default).
+[inputs.test_command]
+type        = "string"
+default     = "python3 test_stats.py"
+description = "Command that runs the test suite."
+
 # --- States ---------------------------------------------------------------
 [[state]]
 id     = "reproduce"

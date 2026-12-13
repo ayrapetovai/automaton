@@ -112,8 +112,15 @@ impl Catalog {
             let mut inputs: Vec<_> = entry.tactic.inputs.iter().collect();
             inputs.sort_by_key(|(name, _)| name.as_str());
             for (name, input) in inputs {
+                // Surface the default so the analyst knows the input
+                // needs no question when one is declared.
+                let default = input
+                    .default
+                    .as_ref()
+                    .map(|value| format!(", default: {value}"))
+                    .unwrap_or_default();
                 listing.push_str(&format!(
-                    "    input `{name}` (type {}, required: {}): {}\n",
+                    "    input `{name}` (type {}, required: {}{default}): {}\n",
                     input.kind, input.required, input.description
                 ));
             }
