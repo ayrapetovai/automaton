@@ -1,0 +1,4 @@
+# Runtime artifacts created when the manual test is run from demo/:
+# the session journal and Python bytecode.
+.automaton/
+__pycache__/

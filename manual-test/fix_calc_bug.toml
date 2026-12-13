@@ -1,0 +1,150 @@
+# Manual-test tactic: fix the calculator bug in demo/.
+#
+# This tactic is the harness for the manual test (see README.md). Its gates are
+# deliberately strict so the run *proves* automaton verifies the work instead of
+# trusting the model:
+#
+#   reproduce -> fix        requires repro.log to exist and be non-empty (the
+#                           model must have actually captured the failing
+#                           output);
+#   verify     -> write_tests  requires the test suite to exit 0 — i.e. the
+#                           bug is genuinely fixed. With the bug present this
+#                           gate stays closed and the transition is denied.
+#   write_tests -> mutation_test  requires the suite (with the new tests) to
+#                           exit 0 before mutation testing starts;
+#   mutation_test -> done     requires mutation testing to have been performed
+#                           and recorded: mutation_report.md must document at
+#                           least 3 distinct mutations (M1:, M2:, ...), and the
+#                           suite must exit 0 — every mutation reverted.
+#
+# Inputs are filled from the command line:
+#   --input repo_root=<abs path to manual-test/demo>
+#   --input test_command="python3 test_calculator.py"
+
+[tactic]
+id           = "fix_calc_bug"
+version      = 2
+title        = "Fix the calculator bug"
+description  = "Reproduce the calculator bug, fix it, prove the fix with the test suite, extend the tests, and verify test quality with mutation testing."
+applies_when = "The calculator module has a bug and its test suite fails."
+entry        = "reproduce"
+
+[inputs.repo_root]
+type        = "path"
+required    = true
+description = "Path to the demo project directory (holds calculator.py and test_calculator.py)."
+
+[inputs.test_command]
+type        = "string"
+required    = true
+description = "Command that runs the demo test suite, e.g. `python3 test_calculator.py`."
+
+[[state]]
+id    = "reproduce"
+title = "Reproduce the bug"
+kind  = "task"
+goal  = """
+Run the demo test suite to observe the failure. Capture the failing output in
+a file named repro.log in the project root (the directory that holds
+calculator.py and test_calculator.py). Do not fix anything yet.
+"""
+
+[[state]]
+id    = "fix"
+title = "Fix the bug"
+kind  = "task"
+goal  = "Fix the root cause of the bug in calculator.py with a minimal change."
+
+[[state]]
+id    = "verify"
+title = "Verify the fix"
+kind  = "task"
+goal  = "Run the demo test suite again and confirm every test passes."
+
+[[state]]
+id    = "write_tests"
+title = "Write additional tests"
+kind  = "task"
+goal  = """
+Add unit tests for `average` to test_calculator.py covering cases the existing
+suite misses (e.g. single-element lists, negative numbers, floats, larger
+lists). Run the suite and confirm every test — old and new — passes.
+"""
+
+[[state]]
+id    = "mutation_test"
+title = "Mutation-test the suite"
+kind  = "task"
+goal  = """
+Perform mutation testing on calculator.py: introduce small deliberate bugs
+(mutations) one at a time — e.g. change `+` to `-`, change the divisor, drop
+the empty-list guard — run the test suite after each mutation, and record
+whether the tests caught it (suite failed) or not (suite still passed).
+Revert every mutation when done. Write mutation_report.md in the project root
+with one line per mutation, each starting with `M<number>:` — e.g.
+`M1: divisor changed to len(numbers) + 2 — caught (3 tests failed)`. At least
+3 mutations; the suite must pass at the end (all mutations reverted).
+"""
+
+[[transition]]
+from = "reproduce"
+to   = "fix"
+
+  # The model may not leave "reproduce" until it actually captured the failure:
+  # repro.log must exist and be non-empty.
+  [[transition.gate]]
+  type        = "command"
+  name        = "repro_captured"
+  command     = "test -s repro.log"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 60
+
+[[transition]]
+from = "fix"
+to   = "verify"
+
+[[transition]]
+from  = "verify"
+to    = "write_tests"
+
+  # The fix is proven before extending the suite: the suite must exit 0.
+  # With the bug present this gate stays closed.
+  [[transition.gate]]
+  type        = "command"
+  name        = "tests_pass"
+  command     = "{inputs.test_command}"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 120
+
+[[transition]]
+from  = "write_tests"
+to    = "mutation_test"
+
+  # Mutation testing may not start until the extended suite is green.
+  [[transition.gate]]
+  type        = "command"
+  name        = "tests_pass"
+  command     = "{inputs.test_command}"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 120
+
+[[transition]]
+from  = "mutation_test"
+to    = "done"
+
+  # Mutation testing must have actually been performed and recorded: at least
+  # 3 distinct mutations documented in mutation_report.md.
+  [[transition.gate]]
+  type        = "command"
+  name        = "mutation_report"
+  command     = "test -s mutation_report.md && [ \"$(grep -cE 'M[0-9]+:' mutation_report.md)\" -ge 3 ]"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 60
+
+  # All mutations reverted — the suite is green at the end.
+  [[transition.gate]]
+  type        = "command"
+  name        = "tests_pass"
+  command     = "{inputs.test_command}"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 120
