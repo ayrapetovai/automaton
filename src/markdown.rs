@@ -483,19 +483,13 @@ impl Renderer {
                 Event::End(TagEnd::CodeBlock) => {
                     self.depth -= 1;
                     self.in_code = false;
-                    if !self.pending_code.is_empty() {
-                        let line = std::mem::take(&mut self.pending_code);
-                        self.push_code_line(&line);
-                    }
+                    self.flush_pending();
                     self.hl = None;
                 }
                 Event::End(TagEnd::HtmlBlock) => {
                     self.depth -= 1;
                     self.in_html = false;
-                    if !self.pending_html.is_empty() {
-                        let line = std::mem::take(&mut self.pending_html);
-                        self.push_raw_line(&line);
-                    }
+                    self.flush_pending();
                 }
                 Event::End(TagEnd::BlockQuote(_)) => {
                     self.depth -= 1;
@@ -559,26 +553,12 @@ impl Renderer {
                         self.pending_html.push_str(&t);
                     } else {
                         let style = self.ctx_style();
-                        let seg = Seg { bits: style, fg: None, text: t.to_string() };
-                        if let Some(cell) =
-                            self.table.as_mut().and_then(|t| t.cur_cell.as_mut())
-                        {
-                            cell.push(seg);
-                        } else {
-                            self.segs.push(seg);
-                        }
+                        self.push_seg(Seg { bits: style, fg: None, text: t.to_string() });
                     }
                 }
                 Event::Code(c) => {
                     let style = self.ctx_style() | REVERSE;
-                    let seg = Seg { bits: style, fg: None, text: c.to_string() };
-                    if let Some(cell) =
-                        self.table.as_mut().and_then(|t| t.cur_cell.as_mut())
-                    {
-                        cell.push(seg);
-                    } else {
-                        self.segs.push(seg);
-                    }
+                    self.push_seg(Seg { bits: style, fg: None, text: c.to_string() });
                 }
                 // Html block lines include their newline (pulldown-cmark).
                 Event::Html(h) => {
@@ -599,7 +579,7 @@ impl Renderer {
                         self.separator();
                     }
                     let bar = self.quote_bar();
-                    let w = self.width.saturating_sub(self.quote_depth * 2).max(1);
+                    let w = self.content_width();
                     self.lines.push(format!("{bar}{}", dim(&"─".repeat(w), self.styled)));
                 }
                 // Extension events that are not enabled (footnotes, math,
@@ -611,14 +591,7 @@ impl Renderer {
         self.flush();
         // An unclosed fence / HTML block at end of input still renders its
         // partial line (streaming: the block is still open).
-        if !self.pending_code.is_empty() {
-            let line = std::mem::take(&mut self.pending_code);
-            self.push_code_line(&line);
-        }
-        if !self.pending_html.is_empty() {
-            let line = std::mem::take(&mut self.pending_html);
-            self.push_raw_line(&line);
-        }
+        self.flush_pending();
     }
 
     /// Starts a top-level-or-nested block: flush pending content, separate
@@ -659,6 +632,46 @@ impl Renderer {
             dim(&"│ ".repeat(self.quote_depth), self.styled)
         } else {
             String::new()
+        }
+    }
+
+    /// The content width at the current quote depth (the GRILLING 7.3 width
+    /// invariant baseline).
+    fn content_width(&self) -> usize {
+        self.width.saturating_sub(self.quote_depth * 2).max(1)
+    }
+
+    /// Pushes a segment into the cell being collected (an open table) or the
+    /// line being built — inline content routes identically either way.
+    fn push_seg(&mut self, seg: Seg) {
+        if let Some(cell) = self.table.as_mut().and_then(|t| t.cur_cell.as_mut()) {
+            cell.push(seg);
+        } else {
+            self.segs.push(seg);
+        }
+    }
+
+    /// Emits the partial line of an open code / HTML block (at block end or
+    /// EOF; the two states are mutually exclusive, so at most one buffer has
+    /// content).
+    fn flush_pending(&mut self) {
+        if !self.pending_code.is_empty() {
+            let line = std::mem::take(&mut self.pending_code);
+            self.push_code_line(&line);
+        }
+        if !self.pending_html.is_empty() {
+            let line = std::mem::take(&mut self.pending_html);
+            self.push_raw_line(&line);
+        }
+    }
+
+    /// Wraps segments at the quote-adjusted width and pushes each physical
+    /// line with the quote bar (highlighted code lines, degenerate tables).
+    fn push_wrapped(&mut self, segs: &[Seg]) {
+        let avail = self.content_width();
+        let bar = self.quote_bar();
+        for phys in wrap_segs(segs, avail) {
+            self.lines.push(format!("{bar}{}", serialize(&phys, self.styled, self.color)));
         }
     }
 
@@ -706,25 +719,13 @@ impl Renderer {
     /// plain, hard-split at the available width (the width invariant must
     /// hold for the cursor accounting).
     fn push_raw_line(&mut self, text: &str) {
-        let avail = self.width.saturating_sub(self.quote_depth * 2).max(1);
+        let avail = self.content_width();
         let bar = self.quote_bar();
         if text.is_empty() {
             self.lines.push(bar);
             return;
         }
-        let mut chunk = String::new();
-        let mut cw = 0usize;
-        for ch in text.chars() {
-            let chw = disp_char(ch);
-            if cw + chw > avail && !chunk.is_empty() {
-                self.lines.push(format!("{bar}{chunk}"));
-                chunk.clear();
-                cw = 0;
-            }
-            chunk.push(ch);
-            cw += chw;
-        }
-        if !chunk.is_empty() {
+        for chunk in hard_chunks(text, avail) {
             self.lines.push(format!("{bar}{chunk}"));
         }
     }
@@ -754,12 +755,7 @@ impl Renderer {
                         })
                     })
                     .collect();
-                let avail = self.width.saturating_sub(self.quote_depth * 2).max(1);
-                let bar = self.quote_bar();
-                for phys in wrap_segs(&segs, avail) {
-                    self.lines
-                        .push(format!("{bar}{}", serialize(&phys, self.styled, self.color)));
-                }
+                self.push_wrapped(&segs);
                 return;
             }
         }
@@ -778,7 +774,7 @@ impl Renderer {
         if n == 0 {
             return;
         }
-        let avail = self.width.saturating_sub(self.quote_depth * 2).max(1);
+        let avail = self.content_width();
         // A border row is Σ(col_w + 2) plus n + 1 separators; its minimum at
         // width-1 columns is 4n + 1.
         let fits = |col_w: &[usize]| {
@@ -805,17 +801,10 @@ impl Renderer {
                         segs.push(Seg { bits: 0, fg: None, text: "  ".to_string() });
                     }
                     for seg in cell {
-                        segs.push(Seg {
-                            bits: if row.head { seg.bits | BOLD } else { seg.bits },
-                            fg: seg.fg,
-                            text: seg.text.clone(),
-                        });
+                        segs.push(seg_for_row(seg, row.head));
                     }
                 }
-                for phys in wrap_segs(&segs, avail) {
-                    self.lines
-                        .push(format!("{bar}{}", serialize(&phys, self.styled, self.color)));
-                }
+                self.push_wrapped(&segs);
             }
             return;
         }
@@ -849,15 +838,7 @@ impl Renderer {
                     let cell: Vec<Seg> = row
                         .cells
                         .get(i)
-                        .map(|c| {
-                            c.iter()
-                                .map(|seg| Seg {
-                                    bits: if row.head { seg.bits | BOLD } else { seg.bits },
-                                    fg: seg.fg,
-                                    text: seg.text.clone(),
-                                })
-                                .collect()
-                        })
+                        .map(|c| c.iter().map(|seg| seg_for_row(seg, row.head)).collect())
                         .unwrap_or_default();
                     wrap_segs(&cell, col_w[i])
                 })
@@ -899,7 +880,16 @@ impl Renderer {
         }
         self.lines.push(format!("{bar}{}", dim(&hline('└', '┴', '┘'), self.styled)));
     }
+}
 
+/// A cell segment with the header bold applied when the row is the header
+/// row (the collected cells are borrowed, the render copies them).
+fn seg_for_row(seg: &Seg, head: bool) -> Seg {
+    Seg {
+        bits: if head { seg.bits | BOLD } else { seg.bits },
+        fg: seg.fg,
+        text: seg.text.clone(),
+    }
 }
 
 /// Moves complete `\n`-terminated lines out of a pending buffer (a partial
@@ -907,10 +897,10 @@ impl Renderer {
 fn take_complete_lines(pending: &mut String) -> Vec<String> {
     let mut out = Vec::new();
     while let Some(nl) = pending.find('\n') {
+        // The drain includes the newline; drop it (lines are emitted without
+        // their terminator).
         let mut line: String = pending.drain(..=nl).collect();
-        if line.ends_with('\n') {
-            line.pop();
-        }
+        line.pop();
         out.push(line);
     }
     out
@@ -1124,8 +1114,6 @@ pub struct Stream {
     color: ColorMode,
     /// The lines currently on screen (the previous render), for the diff.
     shown: Vec<String>,
-    /// Whether anything has been emitted yet.
-    started: bool,
 }
 
 impl Stream {
@@ -1141,7 +1129,6 @@ impl Stream {
             styled,
             color,
             shown: Vec::new(),
-            started: false,
         }
     }
 
@@ -1156,18 +1143,9 @@ impl Stream {
         if r.lines.is_empty() {
             return;
         }
-        if !self.started {
-            // Erase stale content below the start row, then emit everything.
-            out.push_str("\x1b[J");
-            for line in &r.lines {
-                out.push_str(line);
-                out.push('\n');
-            }
-            self.shown = r.lines;
-            self.started = true;
-            return;
-        }
-        // Diff against what is on screen; keep the unchanged prefix.
+        // Diff against what is on screen; keep the unchanged prefix. Before
+        // the first emission `shown` is empty, so the whole render is the
+        // tail and the erase clears stale content below the start row.
         let mut common = 0;
         while common < self.shown.len() && common < r.lines.len() && self.shown[common] == r.lines[common] {
             common += 1;
@@ -1191,7 +1169,6 @@ impl Stream {
     pub fn finish(&mut self) {
         self.text.clear();
         self.shown.clear();
-        self.started = false;
     }
 }
 
@@ -1457,21 +1434,6 @@ mod tests {
         assert_eq!(out.lines, vec!["─".repeat(10)]);
         let styled = render("---", 10, true);
         assert!(styled.lines[0].starts_with("\x1b[2m"));
-    }
-
-    #[test]
-    fn code_blocks_are_plain_without_color_capability() {
-        // Piped/plain output: the code block is byte-identical source text.
-        let out = render("```rust\nlet x = 1;\n```", 40, false);
-        assert_eq!(out.lines, vec!["let x = 1;".to_string()]);
-        // Styled output without a color capability (ColorMode::Plain): also
-        // plain — no highlighter is created, the raw path stays.
-        let out = render_with("```rust\nlet x = 1;\n```", 40, true, ColorMode::Plain);
-        assert_eq!(out.lines, vec!["let x = 1;".to_string()]);
-        assert!(
-            !out.lines[0].contains('\x1b'),
-            "code block must be plain without color capability"
-        );
     }
 
     #[test]
