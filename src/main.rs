@@ -1,7 +1,10 @@
 mod config;
+mod fsm;
+mod journal;
 mod llm;
 mod session;
 mod subagent;
+mod tactic;
 mod tools;
 mod ui;
 

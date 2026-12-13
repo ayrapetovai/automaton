@@ -100,11 +100,33 @@ Implementation notes:
   auto-run, suspicious + approval (including the NUDGE round-trip and fenced
   JSON), suspicious + refusal, per-role models, tool results in history.
 
-## Stage 3 — FSM core + TOML tactic loader
+## Stage 3 — FSM core + TOML tactic loader (DONE, 2026-12-13)
 
 TOML tactic loader per `docs/TACTIC_FORMAT.md`; FSM core: states, transitions
 (trigger `state_done(state_id, report)`), gate admissibility validation;
 terminals DONE/ABORTED; session journal (JSONL, `.automaton/sessions/<id>/`).
+
+Implementation notes:
+
+- `src/tactic.rs`: schema-faithful TOML loader + structural validation
+  (unique state ids, transitions reference declared states or the built-in
+  done/aborted, entry declared, no dead-end states, reserved ids, gate
+  fields); built-in terminal ids normalized to canonical form.
+- `src/fsm.rs`: FSM core — `state_done` trigger (correct state, exactly one
+  outgoing transition; several transitions fail cleanly until stage 4
+  gate-based selection), built-in DONE/ABORTED + custom terminal states,
+  abort, tactic context block for the system prompt.
+- `src/journal.rs`: append-only JSONL journal (GRILLING 3.4): session_start,
+  state_entered, transition (with the work report), file tool events,
+  session_end; journal failures are reported but never fatal.
+- Activation via `--tactic <path>`; while a tactic is active the `state_done`
+  tool is offered and the system prompt carries the tactic context
+  (refreshed after every transition).
+- Gates are parsed and validated but NOT executed — gate evaluation
+  (command/llm/mcp, deny routes) is stage 4.
+- Verified: 48 unit tests; end-to-end against a mock (transition recorded in
+  the journal, system prompt refreshed to the new state); error path verified
+  (invalid tool-argument JSON → graceful tool result, no phantom transition).
 
 ## Stage 4 — gates + compaction
 

@@ -78,6 +78,34 @@ pub fn tool_defs() -> Vec<ToolDef> {
     ]
 }
 
+/// The `state_done` tool: the FSM transition trigger (TACTIC_FORMAT.md
+/// section 1); offered only while a tactic is active.
+pub fn state_done_def() -> ToolDef {
+    ToolDef {
+        kind: "function",
+        function: ToolFunction {
+            name: "state_done",
+            description: "Declare the work in the current tactic state complete. \
+                The report must state what was done, which files were changed, \
+                and what confirms it.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "state_id": {
+                        "type": "string",
+                        "description": "The id of the current state."
+                    },
+                    "report": {
+                        "type": "string",
+                        "description": "Report of the work done in this state."
+                    }
+                },
+                "required": ["state_id", "report"]
+            }),
+        },
+    }
+}
+
 /// Extract a required string argument from tool-call arguments.
 pub fn arg_str<'a>(args: &'a serde_json::Value, key: &str) -> Result<&'a str> {
     args.get(key)

@@ -46,8 +46,11 @@ Stage 1 (harness skeleton) is implemented: CLI dialogue loop with streaming
 and an OpenAI-compatible client (chat completions + tool calls). Stage 2 is
 implemented: LLM tools (read file, write file, run command) with the command
 safety check subagent — safe commands run automatically, suspicious ones are
-confirmed by the user with the subagent's descriptions. The implementation
-plan and stage progress are tracked in [`PLAN.md`](PLAN.md).
+confirmed by the user with the subagent's descriptions. Stage 3 is
+implemented: TOML tactic loader with structural validation, FSM core
+(`state_done` transitions, built-in DONE/ABORTED terminals) and the session
+journal. The implementation plan and stage progress are tracked in
+[`PLAN.md`](PLAN.md).
 
 ## Platforms
 

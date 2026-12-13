@@ -17,6 +17,10 @@ pub struct Cli {
     /// model; DESIGN.md section 6: models are configured per role).
     #[arg(long, env = "AUTOMATON_SAFETY_MODEL")]
     pub safety_model: Option<String>,
+
+    /// Path to a tactic file (TOML) to activate at startup.
+    #[arg(long)]
+    pub tactic: Option<String>,
 }
 
 impl Cli {
@@ -33,6 +37,7 @@ pub struct Config {
     pub base_url: String,
     pub model: String,
     pub safety_model: String,
+    pub tactic: Option<String>,
     pub api_key: String,
 }
 
@@ -47,6 +52,7 @@ impl Config {
             base_url: cli.base_url,
             model: cli.model,
             safety_model,
+            tactic: cli.tactic,
             api_key,
         })
     }
