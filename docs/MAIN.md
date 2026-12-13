@@ -61,7 +61,7 @@ the work on its own — if the MCP call is mandatory, the gate does not open.
 - Choosing the right tools and approaches to writing code.
 - Conducting an interview with the user at decision forks.
 - Even the dumbest LLM must be amplified by this program.
-- Reproducable results.
+- Reproducible results.
 
 # Non-goals
 - Saving tokens.
