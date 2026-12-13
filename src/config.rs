@@ -1,10 +1,13 @@
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// A text-interface harness for managing LLM-driven code writing.
 #[derive(Debug, Parser)]
 #[command(name = "automaton", version)]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     /// OpenAI-compatible API base URL.
     #[arg(long, env = "AUTOMATON_BASE_URL", default_value = "https://api.openai.com/v1")]
     pub base_url: String,
@@ -62,6 +65,17 @@ impl Cli {
     }
 }
 
+/// The CLI subcommands (GRILLING 6.6).
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Install a tactic (http(s) URL or local .toml path) into the user
+    /// tactics directory; the catalog picks it up on the next run.
+    Install {
+        /// URL or local file path of the tactic.
+        source: String,
+    },
+}
+
 /// Runtime configuration resolved from the CLI.
 pub struct Config {
     pub base_url: String,
@@ -109,6 +123,13 @@ impl Config {
             api_key,
         })
     }
+}
+
+/// The automaton config directory `<config>/automaton` (the `dirs` crate —
+/// `XDG_CONFIG_HOME` or `~/.config` on Linux). Shared by the tactic catalog,
+/// the MCP configuration, and `automaton install`.
+pub fn automaton_config_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("automaton"))
 }
 
 /// Parses the `--input KEY=VALUE` entries; the value may contain `=`.

@@ -4,8 +4,10 @@ mod compaction;
 mod config;
 mod fsm;
 mod gate;
+mod install;
 mod journal;
 mod llm;
+mod mcp;
 mod session;
 mod strategy;
 mod subagent;
@@ -16,13 +18,18 @@ mod ui;
 use anyhow::Result;
 use clap::Parser;
 
-use config::{Cli, Config};
+use config::{Cli, Command, Config};
 use llm::client::Client;
 use session::Session;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = Config::from_cli(Cli::parse())?;
+    let cli = Cli::parse();
+    if let Some(Command::Install { source }) = cli.command {
+        return install::run(&source).await;
+    }
+
+    let config = Config::from_cli(cli)?;
     let client = Client::new(config.base_url.clone(), config.api_key.clone())?;
 
     println!("automaton — type a message, /quit to exit");

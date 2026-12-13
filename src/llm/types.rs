@@ -57,11 +57,12 @@ pub struct ToolDef {
     pub function: ToolFunction,
 }
 
-/// The function behind a tool definition.
+/// The function behind a tool definition. The name and description are
+/// owned strings: MCP tools (stage 6) carry dynamic names and descriptions.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolFunction {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
     /// JSON Schema of the function arguments.
     pub parameters: serde_json::Value,
 }

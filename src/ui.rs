@@ -13,6 +13,7 @@ use crate::gate::{self, GateDecision, GateState, LineReader, Mode};
 use crate::journal::{self, Event, Journal};
 use crate::llm::client::Client;
 use crate::llm::types::{Message, ToolCall, ToolDef};
+use crate::mcp;
 use crate::session::{self, Session};
 use crate::subagent;
 use crate::tactic;
@@ -34,6 +35,12 @@ struct TacticRuntime {
 pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Result<()> {
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
+
+    // MCP servers (stage 6, GRILLING 6.2–6.3): all configured servers start
+    // here; a server that fails is reported and skipped — never fatal.
+    let project_dir = std::env::current_dir().context("failed to determine the project directory")?;
+    let mcp_configs = mcp::load_configs(mcp::user_config_path().as_deref(), &project_dir)?;
+    let mut mcp = mcp::Manager::start(mcp_configs).await;
 
     let mut tactic_runtime = match &config.tactic {
         Some(path) => Some(activate_tactic(Path::new(path), config, session)?),
@@ -112,7 +119,7 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
                 .await;
             }
 
-            let tool_defs = tool_defs(&tactic_runtime);
+            let tool_defs = tool_defs(&tactic_runtime, &mcp);
             let reply = match client
                 .stream_chat(
                     &config.model,
@@ -149,7 +156,16 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
                     "[tool call] {}({})",
                     call.function.name, call.function.arguments
                 );
-                let result = dispatch_tool_call(client, config, session, &mut lines, call, &mut tactic_runtime).await;
+                let result = dispatch_tool_call(
+                    client,
+                    config,
+                    session,
+                    &mut lines,
+                    call,
+                    &mut tactic_runtime,
+                    &mut mcp,
+                )
+                .await;
                 session.push(Message::Tool {
                     tool_call_id: call.id.clone(),
                     content: result,
@@ -167,6 +183,8 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
     if let Some(runtime) = &tactic_runtime {
         runtime.journal.record(&Event::SessionEnd { reason: "quit" });
     }
+    // Kill the MCP server subprocesses (GRILLING 6.3).
+    mcp.shutdown().await;
     Ok(())
 }
 
@@ -320,13 +338,15 @@ fn refresh_prompt(tactic: Option<&TacticRuntime>, session: &mut Session) {
     }
 }
 
-/// The tools offered to the model: the base tools, plus `state_done` while a
-/// tactic is active.
-fn tool_defs(tactic: &Option<TacticRuntime>) -> Vec<ToolDef> {
+/// The tools offered to the model: the base tools, `state_done` while a
+/// tactic is active, plus every configured MCP server's tools (stage 6,
+/// GRILLING 6.4).
+fn tool_defs(tactic: &Option<TacticRuntime>, mcp: &mcp::Manager) -> Vec<ToolDef> {
     let mut defs = tools::tool_defs();
     if tactic.is_some() {
         defs.push(tools::state_done_def());
     }
+    defs.extend(mcp.tool_defs());
     defs
 }
 
@@ -434,8 +454,9 @@ async fn dispatch_tool_call(
     lines: &mut LineReader,
     call: &ToolCall,
     tactic: &mut Option<TacticRuntime>,
+    mcp: &mut mcp::Manager,
 ) -> String {
-    match dispatch_tool(client, config, session, lines, call, tactic).await {
+    match dispatch_tool(client, config, session, lines, call, tactic, mcp).await {
         Ok(result) => result,
         Err(error) => format!("error: {error:#}"),
     }
@@ -448,6 +469,7 @@ async fn dispatch_tool(
     lines: &mut LineReader,
     call: &ToolCall,
     tactic: &mut Option<TacticRuntime>,
+    mcp: &mut mcp::Manager,
 ) -> Result<String> {
     let args: serde_json::Value = serde_json::from_str(&call.function.arguments)
         .context("invalid tool arguments JSON")?;
@@ -480,6 +502,34 @@ async fn dispatch_tool(
             Ok(result)
         }
         "state_done" => state_done(client, config, session, lines, args, tactic).await,
+        // MCP tools (stage 6, GRILLING 6.4–6.5): the fully-qualified
+        // `mcp__<server>__<tool>` name is dispatched to the server; every
+        // call to a known tool — successful, a tool-level error, or a
+        // transport failure — is journaled for the mandatory gates. Only a
+        // successful call opens a gate; an unknown name is not journaled
+        // (there is nothing to attribute it to).
+        name if name.starts_with(mcp::TOOL_PREFIX) => {
+            let Some((server, tool)) = mcp.resolve(name) else {
+                bail!("unknown MCP tool `{name}`");
+            };
+            match mcp.call_resolved(&server, &tool, args.clone()).await {
+                Ok(outcome) => {
+                    record_mcp_event(tactic, &server, &tool, !outcome.is_error, &args);
+                    if outcome.is_error {
+                        Ok(format!(
+                            "MCP tool `{server}.{tool}` reported an error:\n{}",
+                            outcome.text
+                        ))
+                    } else {
+                        Ok(outcome.text)
+                    }
+                }
+                Err(error) => {
+                    record_mcp_event(tactic, &server, &tool, false, &args);
+                    Err(error)
+                }
+            }
+        }
         other => bail!("unknown tool {other:?}"),
     }
 }
@@ -573,6 +623,25 @@ fn record_file_event(tactic: &Option<TacticRuntime>, operation: &'static str, pa
     }
 }
 
+/// Journals one MCP tool call (GRILLING 6.5: the mandatory gates
+/// cross-check the journal for successful calls).
+fn record_mcp_event(
+    tactic: &Option<TacticRuntime>,
+    server: &str,
+    tool: &str,
+    ok: bool,
+    arguments: &serde_json::Value,
+) {
+    if let Some(runtime) = tactic {
+        runtime.journal.record(&Event::ToolMcp {
+            server: server.to_string(),
+            tool: tool.to_string(),
+            ok,
+            arguments: tools::clip(&arguments.to_string(), 500),
+        });
+    }
+}
+
 /// Real progress resets the denied-attempt counters (GRILLING 3.2: the
 /// counter resets if the work actually progressed).
 fn note_progress(tactic: &mut Option<TacticRuntime>) {
@@ -621,6 +690,20 @@ async fn run_command_with_safety_check(
                     .to_string(),
             );
         }
+    }
+
+    // sudo (GRILLING 6.1): limited to Linux/macOS; the command runs with the
+    // terminal attached so sudo itself prompts for the password — the
+    // password never passes through automaton's code.
+    if tools::needs_sudo(command) {
+        if cfg!(windows) {
+            return Ok(
+                "sudo is not available on Windows; run the command without \
+                 privilege escalation or ask the user"
+                    .to_string(),
+            );
+        }
+        return tools::run_command_terminal(command).await;
     }
 
     tools::run_command(command).await

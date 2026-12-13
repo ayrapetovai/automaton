@@ -18,6 +18,9 @@ pub struct Client {
 impl Client {
     pub fn new(base_url: String, api_key: String) -> Result<Self> {
         let http = reqwest::Client::builder()
+            // Connect phase only: a total `timeout()` would cut long-running
+            // streams off mid-generation.
+            .connect_timeout(std::time::Duration::from_secs(30))
             .build()
             .context("failed to build the HTTP client")?;
         Ok(Self {

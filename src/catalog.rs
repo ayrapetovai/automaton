@@ -126,7 +126,7 @@ impl Catalog {
 /// decision 3; the dirs crate — XDG_CONFIG_HOME or ~/.config on Linux,
 /// Application Support on macOS, RoamingAppData on Windows).
 pub fn user_tactics_dir() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("automaton").join("tactics"))
+    crate::config::automaton_config_dir().map(|dir| dir.join("tactics"))
 }
 
 /// Scans a directory for tactic files (`*.toml`, sorted); broken files are

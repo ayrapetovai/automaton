@@ -41,6 +41,14 @@ pub enum Event {
     },
     /// The user's decision at an ask_user escalation.
     UserDecision { gate: String, decision: &'static str },
+    /// One MCP tool call by the main LLM (stage 6, GRILLING 6.5): the
+    /// mandatory MCP gates cross-check the journal for successful calls.
+    ToolMcp {
+        server: String,
+        tool: String,
+        ok: bool,
+        arguments: String,
+    },
     /// A forced transition bypassing gates (only via a user command or an
     /// ask_user force-permit; GRILLING 3.3).
     Override { from: String, to: String },
@@ -96,6 +104,38 @@ impl Journal {
     fn append(&self, line: &str) -> std::io::Result<()> {
         let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
         writeln!(file, "{line}")
+    }
+
+    /// Whether a **successful** MCP call to `server.tool` is recorded in the
+    /// journal **in the current state** (the mandatory gate cross-check,
+    /// GRILLING 6.5; TACTIC_FORMAT.md: "was the given MCP tool called in the
+    /// current state"). A call counts only if it was recorded after the last
+    /// `state_entered` event — entering a state resets the check; a failed
+    /// call does not count.
+    pub fn has_mcp_call_in_current_state(&self, server: &str, tool: &str) -> bool {
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return false;
+        };
+        let mut called = false;
+        for line in text.lines() {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            match event["type"].as_str() {
+                // Entering any state (including a re-entry) resets the check:
+                // the call must belong to the current state's work.
+                Some("state_entered") => called = false,
+                Some("tool_mcp")
+                    if event["server"] == server
+                        && event["tool"] == tool
+                        && event["ok"] == true =>
+                {
+                    called = true;
+                }
+                _ => {}
+            }
+        }
+        called
     }
 }
 
@@ -176,6 +216,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(text.lines().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mcp_calls_count_only_when_successful_and_in_the_current_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "automaton_journal_mcp_{}",
+            std::process::id()
+        ));
+        let journal = Journal::open_at(&dir, "s").unwrap();
+        assert!(!journal.has_mcp_call_in_current_state("semantic-memory", "code_search"));
+
+        // Enter the state the gate checks.
+        journal.record(&Event::StateEntered {
+            state: "fix".to_string(),
+        });
+
+        journal.record(&Event::ToolMcp {
+            server: "semantic-memory".to_string(),
+            tool: "code_search".to_string(),
+            ok: false,
+            arguments: "{}".to_string(),
+        });
+        // A failed call does not count (GRILLING 6.5).
+        assert!(!journal.has_mcp_call_in_current_state("semantic-memory", "code_search"));
+
+        journal.record(&Event::ToolMcp {
+            server: "semantic-memory".to_string(),
+            tool: "code_search".to_string(),
+            ok: true,
+            arguments: "{\"query\": \"x\"}".to_string(),
+        });
+        assert!(journal.has_mcp_call_in_current_state("semantic-memory", "code_search"));
+        // Other tools/servers do not match.
+        assert!(!journal.has_mcp_call_in_current_state("semantic-memory", "other"));
+        assert!(!journal.has_mcp_call_in_current_state("other-server", "code_search"));
+
+        // Entering a new state resets the check: the call belonged to the
+        // previous state's work (TACTIC_FORMAT.md: "in the current state").
+        journal.record(&Event::StateEntered {
+            state: "verify".to_string(),
+        });
+        assert!(!journal.has_mcp_call_in_current_state("semantic-memory", "code_search"));
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

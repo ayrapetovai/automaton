@@ -355,3 +355,121 @@ to the analyst in the MVP** — a shell cannot be confined to read-only without
 OS-level sandboxing (deferred; the analyst assembles and checks fragments in
 the temp folder, as 4.1 anticipates). The analyst loop is capped at 25 tool
 rounds.
+
+## Stage 6 implementation — CLOSED (2026-12-13)
+
+Decisions for the fullness stage (MCP, sudo, tactic download; the ledger is
+deferred by explicit user decision 2026-12-13).
+
+### 6.1 sudo — DECISION ACCEPTED (2026-12-13, user)
+
+**Limited to Linux/macOS** (the MAIN.md open question resolves to the third
+option). On Windows a command using sudo is refused with a clear message
+returned to the model (it can adapt). Mechanism: a command using sudo runs
+with its stdin attached to the terminal, so **sudo itself prompts for the
+password** — the password never passes through automaton's code (no
+password handling, no raw-terminal mode, no extra dependency). The safety
+check subagent still gates the command first (privilege escalation is one of
+the suspicious criteria, PLAN.md decision 6).
+
+### 6.2 MCP configuration — DECISION ACCEPTED (2026-12-13, user)
+
+`~/.config/automaton/mcp.toml` (user level, via the `dirs` crate) **plus**
+the project-level `.automaton/mcp.toml` when present; on a name collision the
+project entry wins (same precedence spirit as the tactic catalog). Transport:
+**stdio** (the dominant MCP deployment): the server is a subprocess,
+JSON-RPC 2.0 messages newline-delimited over stdin/stdout (MCP spec
+2025-06-18, verified against the specification on Context7); stderr is
+discarded (logging only per the spec).
+
+### 6.3 MCP lifecycle — DECISION ACCEPTED
+
+All configured servers start at session start (the tools list must be known
+before the first request); a server that fails to start or hangs is reported
+and skipped — **never fatal** (the session continues without its tools). A
+JSON-RPC call has a 30 s timeout. Handshake per the spec: `initialize` →
+`notifications/initialized` → `tools/list` (pagination followed via
+`nextCursor`). Servers are killed at session end.
+
+### 6.4 MCP tool naming — DECISION ACCEPTED
+
+An MCP tool `tool` of server `server` is offered to the LLM as
+`mcp__<server>__<tool>`, sanitized to `[A-Za-z0-9_-]` and truncated to the
+OpenAI 64-character tool-name limit. Collisions after sanitization are
+accepted as an MVP limitation (the first definition wins).
+
+### 6.5 Mandatory MCP gates — DECISION ACCEPTED
+
+A required `mcp` gate opens **only if a successful call to `server.tool` is
+recorded in the session journal in the current state** (`tool_mcp` events;
+TACTIC_FORMAT.md: "was the given MCP tool called in the current state; if not
+→ the gate is closed"; MAIN.md: "Automaton checks whether the LLM called the
+required MCP or did the work on its own"). A call counts only if it was
+recorded after the last `state_entered` — entering a state resets the check,
+so a call from a previous state does not satisfy a later gate; a failed call
+does not count. Otherwise the gate denies with the precise reason and
+escalates (ask_user route, as in stage 4). Non-required gates pass. The
+tactic prompt context mentions the required MCP calls of the outgoing
+transitions, so the model knows to make them before `state_done`. The
+built-in `fix_bug` tactic's mcp gate becomes `required = true` as its
+stage-4 comment anticipated.
+
+(Implementation note, 2026-12-13: the first draft of this entry paraphrased
+the check as "called in this session", dropping the "current state"
+qualifier; the implementation was corrected to the per-state semantics the
+spec states in two places — TACTIC_FORMAT.md and DESIGN.md §4 — rather than
+weakening the spec.)
+
+### 6.6 Tactic installation — DECISION ACCEPTED (2026-12-13, user)
+
+`automaton install <url|path>`: an http(s) URL is fetched, a local path is
+read; the content is parsed and validated as a tactic, then saved into the
+user tactics directory as `<tactic-id>.toml` (the catalog picks it up on the
+next run). An invalid tactic is never written.
+
+### 6.7 Ledger — DEFERRED (2026-12-13, user)
+
+"ledger/audit beyond journal" is dropped from stage 6 by explicit decision;
+the per-session journal remains the audit record.
+
+### 6.8 Stage-6 review hardening (2026-12-13)
+
+Best-practice review of the stage-6 code (plus the OpenAI client) before the
+commit; fixes applied:
+
+- **Process lifetime** (`tools.rs`, `mcp.rs`): tokio does not kill a child
+  when it is dropped (`kill_on_drop` defaults to false), so a timed-out
+  command kept running — the "was killed" message was a lie — and an MCP
+  server orphaned on an abnormal session end. Both spawn paths now set
+  `kill_on_drop(true)` (only the direct child is killed, not detached
+  grandchildren — noted in the code).
+- **Server-initiated MCP requests** (GRILLING 6.3): the MVP does not carry
+  out server requests, but JSON-RPC expects a reply — silence would make the
+  server wait forever. The client now answers them with a `-32601` error.
+- **Transport failures are journaled** (GRILLING 6.5/6.7): the dispatch
+  comment claimed "every call is journaled", but a transport failure
+  (timeout, dead server) was not. `Manager::call` is split into `resolve` +
+  `call_resolved`; every call to a known tool is now journaled — successful,
+  tool-level error, or transport failure (`ok=false`; only a successful call
+  opens a mandatory gate). An unknown tool name is not journaled (nothing to
+  attribute it to).
+- **`automaton install` hardening** (GRILLING 6.6): the tactic id becomes
+  the file name, so an id that could escape the tactics directory
+  (`../x`) is rejected — the id character set is checked before anything is
+  written, and validation now happens before the target directory is
+  created. The http fetch is bounded: a 60 s total timeout and a 1 MiB size
+  cap (an untrusted URL must not stream unboundedly into memory); the body
+  must be valid UTF-8.
+- **OpenAI client** (`llm/client.rs`): a 30 s connect timeout (connect phase
+  only — a total `timeout()` would cut long streams off mid-generation).
+  Verified against the API docs: the SSE framing (`data:` lines, `[DONE]`,
+  comment frames) and the index-keyed tool-call delta accumulation match the
+  chat-completions streaming format.
+- **De-duplication**: the `<config>/automaton` directory construction
+  (catalog + mcp config) is one helper (`config::automaton_config_dir`); the
+  `mcp__` tool-name prefix is one constant (`mcp::TOOL_PREFIX`) used by both
+  the name builder and the dispatch match.
+- e2e: the mock MCP server now sends a server-initiated request at
+  `initialize` and dies if the client does not reply (strict regression
+  check for the -32601 handling); scenario E covers the journaled transport
+  failure (a server that exits after `tools/list`).

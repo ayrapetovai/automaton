@@ -214,7 +214,7 @@ pub async fn evaluate(
         let attempt = gates.attempts.count(&from, &to) + 1;
         let mut denial: Option<GateOutcomeDetail> = None;
         for gate in &candidate.gate {
-            match run_gate(client, config, inputs, history, gate, &from, &to, attempt).await? {
+            match run_gate(client, config, inputs, journal, history, gate, &from, &to, attempt).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Deny(detail) => {
                     denial = Some(detail);
@@ -387,6 +387,7 @@ async fn run_gate(
     client: &Client,
     config: &Config,
     inputs: &HashMap<String, String>,
+    journal: &Journal,
     history: &[Message],
     gate: &Gate,
     from: &str,
@@ -409,7 +410,7 @@ async fn run_gate(
             server,
             tool,
             required,
-        } => Ok(mcp_gate(name, server, tool, *required)),
+        } => Ok(mcp_gate(journal, name, server, tool, *required)),
     }
 }
 
@@ -617,26 +618,31 @@ async fn run_gate_command(
     (code, tools::clip(&text, GATE_OUTPUT_CLIP))
 }
 
-/// The mcp gate: the harness cross-checks the journal for the required MCP
-/// call (MAIN.md). MCP itself arrives in stage 6, so a required gate cannot
-/// open yet — it denies with a clear reason and escalates to the user; a
-/// non-required gate passes.
-fn mcp_gate(name: &str, server: &str, tool: &str, required: bool) -> GateOutcome {
+/// The mcp gate (GRILLING 6.5): a required gate opens only if a successful
+/// call to `server.tool` is recorded in the session journal **in the current
+/// state** (TACTIC_FORMAT.md: "was the given MCP tool called in the current
+/// state") — MAIN.md: "Automaton checks whether the LLM called the required
+/// MCP or did the work on its own". A failed call does not count; a missing
+/// call denies with the precise reason and escalates. A non-required gate
+/// passes.
+fn mcp_gate(journal: &Journal, name: &str, server: &str, tool: &str, required: bool) -> GateOutcome {
     if !required {
+        return GateOutcome::Pass;
+    }
+    if journal.has_mcp_call_in_current_state(server, tool) {
         return GateOutcome::Pass;
     }
     GateOutcome::Deny(GateOutcomeDetail {
         gate: name.to_string(),
         reason: format!(
-            "MCP tools are not available in this build, so the required call \
-             `{server}.{tool}` cannot have been made in the journal"
+            "the required MCP tool `{server}.{tool}` was not called in the current state"
         ),
         route: Route::AskUser,
-        requirement: Some(
-            "the MCP tool call must happen in a build with MCP support, or the \
-             user permits the transition forcibly"
-                .to_string(),
-        ),
+        requirement: Some(format!(
+            "the LLM must call the MCP tool `{server}.{tool}` (the server must be \
+             configured in mcp.toml and running), or the user permits the transition \
+              forcibly"
+        )),
         output: None,
     })
 }
@@ -908,18 +914,51 @@ mod tests {
     }
 
     #[test]
-    fn required_mcp_gate_denies_in_the_mvp() {
-        match mcp_gate("mcp_used", "semantic-memory", "code_search", true) {
+    fn required_mcp_gate_checks_the_journal() {
+        let dir = std::env::temp_dir().join(format!("automaton_gate_mcp_{}", std::process::id()));
+        let journal = Journal::open_at(&dir, "s").unwrap();
+
+        // Enter the state the gate checks; no call yet: a required gate denies
+        // with the precise reason.
+        journal.record(&Event::StateEntered {
+            state: "fix".to_string(),
+        });
+        match mcp_gate(&journal, "mcp_used", "semantic-memory", "code_search", true) {
             GateOutcome::Deny(detail) => {
                 assert!(detail.reason.contains("semantic-memory.code_search"));
+                assert!(detail.reason.contains("current state"));
                 assert_eq!(detail.route, Route::AskUser);
             }
-            _ => panic!("a required mcp gate must deny without MCP"),
+            _ => panic!("a required mcp gate must deny without the call"),
         }
+
+        // A successful call recorded in the current state opens the gate.
+        journal.record(&Event::ToolMcp {
+            server: "semantic-memory".to_string(),
+            tool: "code_search".to_string(),
+            ok: true,
+            arguments: "{}".to_string(),
+        });
         assert!(matches!(
-            mcp_gate("mcp_used", "s", "t", false),
+            mcp_gate(&journal, "mcp_used", "semantic-memory", "code_search", true),
             GateOutcome::Pass
         ));
+        // Non-required gates pass regardless.
+        assert!(matches!(
+            mcp_gate(&journal, "mcp_used", "s", "t", false),
+            GateOutcome::Pass
+        ));
+
+        // Entering a new state resets the check (TACTIC_FORMAT.md: the call
+        // must belong to the current state).
+        journal.record(&Event::StateEntered {
+            state: "verify".to_string(),
+        });
+        assert!(matches!(
+            mcp_gate(&journal, "mcp_used", "semantic-memory", "code_search", true),
+            GateOutcome::Deny(_)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

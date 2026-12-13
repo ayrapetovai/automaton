@@ -139,6 +139,25 @@ impl Fsm {
                 self.current
             )),
         }
+        // Mandatory MCP calls (GRILLING 6.5): name the MCP tools the outgoing
+        // transitions require, so the model makes them before state_done.
+        for transition in &outgoing {
+            for gate in &transition.gate {
+                if let crate::tactic::Gate::Mcp {
+                    server,
+                    tool,
+                    required: true,
+                    ..
+                } = gate
+                {
+                    context.push_str(&format!(
+                        "\nThe transition to `{}` requires the MCP tool \
+                         `{server}.{tool}` — call it before state_done.",
+                        transition.to
+                    ));
+                }
+            }
+        }
         context
     }
 }
@@ -269,5 +288,21 @@ to   = "finish"
         step(&mut fsm);
         let context = fsm.prompt_context();
         assert!(context.contains("Current state: report"));
+    }
+
+    #[test]
+    fn prompt_context_names_required_mcp_tools() {
+        // GRILLING 6.5: the model must learn about the outgoing transition's
+        // required MCP call before it calls state_done.
+        let mut fsm = fixture();
+        step(&mut fsm); // reproduce → report
+        step(&mut fsm); // report → fix
+        step(&mut fsm); // fix → verify
+        assert_eq!(fsm.current(), "verify");
+        let context = fsm.prompt_context();
+        assert!(context.contains("semantic-memory"));
+        assert!(context.contains("code_search"));
+        // The verify → done transition is the one carrying the mcp gate.
+        assert!(context.contains("done"));
     }
 }

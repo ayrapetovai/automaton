@@ -54,8 +54,11 @@ verdict + deny routes, the 3-attempt safety net, escalation modes,
 `/gate override`, and lazy session compaction. Stage 5 is implemented: the
 analyst subagent (tactic selection from the catalog, work-report checking),
 strategy manifests, the built-in `fix_bug` tactic, and the user tactics
-directory. The implementation plan and stage progress are tracked in
-[`PLAN.md`](PLAN.md).
+directory. Stage 6 is implemented: the MCP client (stdio servers from
+`mcp.toml`) with mandatory MCP gates cross-checked against the session
+journal, sudo commands on Linux/macOS (sudo itself prompts for the password),
+and `automaton install` for tactics from a URL or file. The implementation
+plan and stage progress are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms
 

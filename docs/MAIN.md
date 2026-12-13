@@ -104,11 +104,16 @@ The first version of automaton:
    returns an allow/deny verdict.
 6. One built-in general-purpose tactic (e.g. fix_bug).
 
-Not in MVP: automatic strategy selector, MCP, sudo, downloading tactics from
-a repository, ledger/audit.
+Not in MVP: automatic strategy selector, ledger/audit. Implemented after the
+MVP (stage 6, 2026-12-13): MCP client with mandatory MCP gates, sudo
+(Linux/macOS only), `automaton install` for tactics from a URL or file.
 
-## sudo on Windows (open question)
+## sudo on Windows (resolved 2026-12-13)
 
 There is no native sudo on Windows. Options: work through WSL/Git Bash, or
-run the process as administrator, or limit the feature to Linux/macOS. No
-decision taken — to be fixed before implementing the feature.
+run the process as administrator, or limit the feature to Linux/macOS.
+Decision (GRILLING 6.1): **limit the feature to Linux/macOS** — on Windows a
+command using sudo is refused with a clear message returned to the model (it
+can adapt). On Linux/macOS a sudo command runs with stdin attached to the
+terminal, so sudo itself prompts for the password — the password never
+passes through automaton's code.

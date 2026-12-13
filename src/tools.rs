@@ -23,8 +23,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             kind: "function",
             function: ToolFunction {
-                name: "read_file",
-                description: "Read a file and return its contents. Use it to inspect code before editing.",
+                name: "read_file".to_string(),
+                description: "Read a file and return its contents. Use it to inspect code before editing.".to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -40,8 +40,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             kind: "function",
             function: ToolFunction {
-                name: "write_file",
-                description: "Write content to a file, creating or overwriting it (parent directories are created). Prefer minimal, targeted changes.",
+                name: "write_file".to_string(),
+                description: "Write content to a file, creating or overwriting it (parent directories are created). Prefer minimal, targeted changes.".to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -61,8 +61,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             kind: "function",
             function: ToolFunction {
-                name: "run_command",
-                description: "Run a shell command in the project root and return its output and exit code. The command is checked for safety before it runs.",
+                name: "run_command".to_string(),
+                description: "Run a shell command in the project root and return its output and exit code. The command is checked for safety before it runs.".to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -84,10 +84,10 @@ pub fn state_done_def() -> ToolDef {
     ToolDef {
         kind: "function",
         function: ToolFunction {
-            name: "state_done",
+            name: "state_done".to_string(),
             description: "Declare the work in the current tactic state complete. \
                 The report must state what was done, which files were changed, \
-                and what confirms it.",
+                and what confirms it.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -136,15 +136,63 @@ pub async fn run_command(command: &str) -> Result<String> {
     run_command_with_timeout(command, COMMAND_TIMEOUT).await
 }
 
+/// Runs a command with the terminal attached (stdin inherited) — used for
+/// sudo commands so sudo itself prompts for the password (GRILLING 6.1: the
+/// password never passes through automaton's code).
+pub async fn run_command_terminal(command: &str) -> Result<String> {
+    run_command_inner(command, COMMAND_TIMEOUT, true).await
+}
+
+/// Whether a command uses sudo (word-bounded). Such commands run with the
+/// terminal attached so sudo can prompt for the password itself (GRILLING
+/// 6.1).
+pub fn needs_sudo(command: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(found) = command[search_from..].find("sudo") {
+        let start = search_from + found;
+        let end = start + "sudo".len();
+        let before_is_word = command[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after_is_word = command[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !before_is_word && !after_is_word {
+            return true;
+        }
+        search_from = end;
+    }
+    false
+}
+
 /// Runs a shell command, capturing its output; killed after `timeout`.
 pub async fn run_command_with_timeout(command: &str, timeout: Duration) -> Result<String> {
+    run_command_inner(command, timeout, false).await
+}
+
+async fn run_command_inner(
+    command: &str,
+    timeout: Duration,
+    inherit_stdin: bool,
+) -> Result<String> {
     let (program, flag) = command_shell();
     let child = tokio::process::Command::new(program)
         .arg(flag)
         .arg(command)
-        .stdin(Stdio::null())
+        .stdin(if inherit_stdin {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Without this a timed-out command would keep running after the wait
+        // future is dropped (tokio's default: the child is only orphaned for
+        // best-effort reaping, never killed). Note: only the direct child
+        // (`sh`) is killed, not processes it spawned and detached.
+        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("failed to spawn `{command}`"))?;
 
@@ -283,5 +331,16 @@ mod tests {
         let result = run_command_with_timeout("sleep 30", Duration::from_secs(1)).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn sudo_detection_is_word_bounded() {
+        assert!(needs_sudo("sudo apt install foo"));
+        assert!(needs_sudo("echo hi && sudo -S true"));
+        assert!(needs_sudo("sudo"));
+        assert!(!needs_sudo("echo sudocode")); // substring, not a word
+        assert!(!needs_sudo("mysudo run"));
+        assert!(!needs_sudo("echo hello"));
+        assert!(!needs_sudo(""));
     }
 }

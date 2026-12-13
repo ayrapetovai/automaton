@@ -26,7 +26,7 @@ use crate::tools;
 fn analyst_tools() -> Vec<ToolDef> {
     tools::tool_defs()
         .into_iter()
-        .filter(|def| matches!(def.function.name, "read_file" | "write_file"))
+        .filter(|def| matches!(def.function.name.as_str(), "read_file" | "write_file"))
         .collect()
 }
 
@@ -291,7 +291,7 @@ mod tests {
     fn analyst_tools_are_read_and_temp_write_only() {
         let names: Vec<_> = analyst_tools()
             .iter()
-            .map(|def| def.function.name)
+            .map(|def| def.function.name.clone())
             .collect();
         assert_eq!(names, ["read_file", "write_file"]);
     }

@@ -158,19 +158,28 @@ one reminder, then an error).
 5. Gates: subagent verdictor on the checkpoint (allow / deny + route).
 6. One built-in tactic (fix_bug).
 
-Not in MVP: automatic strategy selector, MCP, sudo, downloading tactics from
-a repository, ledger/audit beyond the journal.
+Not in MVP: automatic strategy selector, ledger/audit beyond the journal.
+Implemented after the MVP (stage 6, 2026-12-13): MCP client with mandatory
+MCP gates, sudo (Linux/macOS only), `automaton install` for tactics from a
+URL or file (GRILLING 6.1–6.6).
 
 ## 10. Open tails (decide at the code stage)
 
 1. `no_escalate`: behavior when the limit is exhausted (auto-pause /
-   auto-abort).
+   auto-abort). Resolved 2026-12-13 (stage 4, PLAN.md decision 1):
+   auto-pause with a report; the session waits for `/gate override` or
+   `/gate resume`.
 2. Storage: path of the user tactics directory; delivery of built-in tactics
-   (compiled in / installation directory).
+   (compiled in / installation directory). Resolved 2026-12-13 (stage 5):
+   `<config>/automaton/tactics` (`dirs` crate); built-ins compiled in via
+   `include_str!`.
 3. sudo on Windows (MAIN.md): WSL/Git Bash vs administrator vs Linux/macOS
-   only — decide before implementing the feature.
+   only. Resolved 2026-12-13 (stage 6, GRILLING 6.1): Linux/macOS only; on
+   Windows a sudo command is refused with a clear message to the model.
 4. Background precompute compaction in the MVP, or only lazy summarization.
+   Resolved 2026-12-13 (stage 4): lazy only (§5).
 5. Clipping limits for command-gate and llm-gate output (concrete numbers).
+   Resolved 2026-12-13 (stage 4): command-gate output 16 KB (§4).
 
 ## 11. Stages after stage 0
 
@@ -182,3 +191,36 @@ a repository, ledger/audit beyond the journal.
 | 4 | Gates: compaction + subagent verdictor + deny routes | rails work |
 | 5 | Analyst + strategies + built-in tactics | MAIN.md in general |
 | 6 | MCP client, sudo, downloading tactics from a repository | fullness |
+
+Stage 6 is implemented (2026-12-13); details in PLAN.md and GRILLING 6.1–6.7.
+
+## 12. Fullness (stage 6, fixed 2026-12-13)
+
+- **MCP client** (`src/mcp.rs`): stdio transport, JSON-RPC 2.0
+  newline-delimited (MCP spec 2025-06-18). Configuration: user-level
+  `<config>/automaton/mcp.toml` + project-level `.automaton/mcp.toml`; on a
+  name collision the project entry wins (GRILLING 6.2). All servers start at
+  session start; a server that fails to start or hangs is reported and
+  skipped — never fatal; a JSON-RPC call has a 30 s timeout; handshake
+  `initialize` → `notifications/initialized` → `tools/list` (pagination via
+  `nextCursor`); servers are killed at session end (GRILLING 6.3). Tools are
+  offered to the LLM as `mcp__<server>__<tool>`, sanitized to
+  `[A-Za-z0-9_-]`, truncated to 64 characters; the first definition wins
+  collisions (GRILLING 6.4).
+- **Mandatory MCP gates** (§4.3): a required `mcp` gate opens only if a
+  successful call to `server.tool` is recorded in the session journal in the
+  current state (`tool_mcp` events after the last `state_entered`; a failed
+  call does not count). The tactic prompt context names the required MCP
+  calls of the outgoing transitions; denial escalates (ask_user route).
+- **sudo** (GRILLING 6.1): Linux/macOS only — on Windows a command using
+  sudo is refused with a clear message returned to the model. Such commands
+  run with stdin attached to the terminal so sudo itself prompts for the
+  password; the password never passes through automaton's code. The command
+  safety check still gates the command first.
+- **`automaton install <url|path>`** (GRILLING 6.6): an http(s) URL is
+  fetched, a local path is read; the content is parsed and validated as a
+  tactic, then saved into the user tactics directory as `<tactic-id>.toml`
+  (the catalog picks it up on the next run). An invalid tactic is never
+  written.
+- **Ledger**: deferred by explicit decision (GRILLING 6.7); the per-session
+  journal remains the audit record.

@@ -80,14 +80,15 @@ to   = "fix"
 from  = "fix"
 to    = "verify"
 
-  # Required MCP call (MAIN.md): becomes required = true when MCP support
-  # arrives (stage 6); until then a required gate cannot open.
+  # Required MCP call (MAIN.md, GRILLING 6.5): the gate opens only if a
+  # successful call to the tool is recorded in the session journal in the
+  # current state; a missing call denies and escalates to the user.
   [[transition.gate]]
   type     = "mcp"
   name     = "mcp_used"
   server   = "semantic-memory"
   tool     = "code_search"
-  required = false
+  required = true
 
 [[transition]]
 from = "verify"

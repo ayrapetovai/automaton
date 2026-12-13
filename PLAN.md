@@ -222,7 +222,50 @@ Implementation notes:
   reject → session continues tactic-free; report discrepancy → `report_check`
   denial + correction.
 
-## Stage 6 — fullness (post-MVP)
+## Stage 6 — fullness (DONE, 2026-12-13)
 
-MCP client + mandatory MCP gates, sudo (with the Windows decision from
-MAIN.md), downloading tactics from a repository, ledger/audit beyond journal.
+MCP client + mandatory MCP gates, sudo (Linux/macOS only), `automaton
+install` for tactic download; the ledger/audit beyond the journal is deferred
+by explicit user decision (GRILLING 6.7).
+
+Implementation notes:
+
+- `src/mcp.rs`: MCP client (stdio transport, JSON-RPC 2.0 newline-delimited,
+  MCP spec 2025-06-18). Servers are configured in `mcp.toml` — user level
+  `<config>/automaton/mcp.toml` plus project level `.automaton/mcp.toml`; on
+  a name collision the project entry wins (GRILLING 6.2). All servers start
+  at session start; a server that fails to start or hangs is reported and
+  skipped — never fatal; a JSON-RPC call has a 30 s timeout; the handshake is
+  `initialize` → `notifications/initialized` → `tools/list` (pagination via
+  `nextCursor`); servers are killed at session end (GRILLING 6.3). Tools are
+  offered to the LLM as `mcp__<server>__<tool>`, sanitized to
+  `[A-Za-z0-9_-]` and truncated to the 64-character limit (GRILLING 6.4).
+- Mandatory MCP gates (GRILLING 6.5): a required `mcp` gate opens only if a
+  successful call to `server.tool` is recorded in the session journal in the
+  current state (`tool_mcp` events after the last `state_entered`;
+  TACTIC_FORMAT.md); a failed call does not count, entering a state resets
+  the check. Otherwise the gate denies with the precise reason and escalates
+  (ask_user route). The tactic
+  prompt context names the required MCP calls of the outgoing transitions, so
+  the model makes them before `state_done`; the built-in `fix_bug` tactic's
+  mcp gate is now `required = true`.
+- `src/install.rs` + `automaton install <url|path>` (GRILLING 6.6, 6.8): an
+  http(s) URL is fetched (60 s timeout, 1 MiB cap), a local path is read;
+  the content is parsed and validated as a tactic, then saved into the user
+  tactics directory as `<tactic-id>.toml` (the catalog picks it up on the
+  next run). An invalid tactic — or one whose id is not safe as a file name —
+  is never written.
+- sudo (GRILLING 6.1): limited to Linux/macOS — on Windows a command using
+  sudo is refused with a clear message returned to the model. Such commands
+  run with the terminal attached (stdin inherited) so sudo itself prompts for
+  the password; the password never passes through automaton's code. The
+  safety check subagent still gates the command first.
+- `ToolFunction` name/description widened to owned `String` (MCP tool names
+  and descriptions are dynamic).
+- Verified: 111 unit tests (mcp config loading/collision precedence,
+  tool-name sanitization, tools/list parsing, the -32601 reply to
+  server-initiated requests, journal cross-check, gate behavior, sudo
+  detection, install validation incl. the file-name safety check); e2e
+  against a mock LLM and mock MCP servers — happy path (mcp call → gate
+  opens → transition), deny → help → recover, install (valid + invalid),
+  broken-server resilience, journaled transport failure.
