@@ -201,3 +201,37 @@ the final `session_end`. This is the audit trail that the work really happened.
 - **MCP gate** — add a `type = "mcp"` gate with `required = true` and configure
   a server in `mcp.toml`; the transition then needs a real MCP call in the
   journal.
+
+## Second manual test — comment every line
+
+`comment_every_line.toml` is a smaller, language-agnostic harness: one task
+state whose only transition out is gated by
+
+- `every_line_commented` — a checker scans every `.py` / `.c` / `.go` file
+  under `repo_root` and requires a comment on each non-blank code line
+  (`#` for Python, `//` for C/Go);
+- `tests_pass` — the suite must still exit 0, so the model cannot pass by
+  commenting code *out* instead of commenting it.
+
+It was run against a scratch polyglot project (`/tmp/some-test-project`:
+bubble sort in Python and C, a small Go web server, plus a `stats.py` /
+`test_stats.py` pair providing the suite for the second gate). The tactic
+takes any project — point `repo_root` at it and give it a test command:
+
+```bash
+cd /tmp/some-test-project && printf 'Comment every line of code in this project.\n' | \
+  AUTOMATON_API_KEY=local \
+  AUTOMATON_BASE_URL=http://169.254.160.204:47832/v1 \
+  AUTOMATON_MODEL=qwen4-35b-a3b-ud-q4_k_xl \
+  /home/artem/code/automaton/target/debug/automaton \
+  --tactic /home/artem/code/automaton/manual-test/comment_every_line.toml \
+  --input "repo_root=$PWD" \
+  --input "test_command=python3 test_stats.py"
+```
+
+A passing run: the FSM enters `comment`, the model comments ~90 lines across
+five files, `state_done` is checked against both gates, and it reaches
+`done`. The work is verifiable after the fact — run the checker command
+from the tactic (it prints `uncommented: none` and exits 0), run the suite,
+and diff each file against its pre-run copy with comments stripped: only
+comments were added.

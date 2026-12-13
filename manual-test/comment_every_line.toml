@@ -1,0 +1,69 @@
+# Manual-test tactic: force a comment on every line of code.
+#
+# The gates are deliberately strict so the run *proves* the model did the
+# work instead of trusting it:
+#
+#   comment -> done requires BOTH:
+#     - every_line_commented: a checker scans every .py / .c / .go file
+#       under the project root; each non-blank code line must carry a
+#       comment on that same line (`#` for Python, `//` for C and Go;
+#       comment-only and blank lines are fine);
+#     - tests_pass: the test suite still exits 0 — the code is intact, the
+#       model commented it instead of deleting or disabling it.
+#
+# Inputs are filled from the command line:
+#   --input repo_root=<abs path to the project>
+#   --input test_command="python3 test_stats.py"
+
+[tactic]
+id           = "comment_every_line"
+version      = 1
+title        = "Comment every line of code"
+description  = "Add a comment to every non-blank line of code in the project; a checker gate proves it and the test suite proves the code still works."
+applies_when = "The project's code should be documented line by line."
+entry        = "comment"
+
+[inputs.repo_root]
+type        = "path"
+required    = true
+description = "Path to the project directory (holds the source files)."
+
+[inputs.test_command]
+type        = "string"
+required    = true
+description = "Command that runs the project's test suite, e.g. `python3 test_stats.py`."
+
+[[state]]
+id    = "comment"
+title = "Comment every line"
+kind  = "task"
+goal  = """
+Add a comment to EVERY non-blank line of code in the source files under the
+project root (.py, .c and .go files): after each line of code, on that same
+line, write a comment explaining what the line does — use `#` for Python and
+`//` for C and Go. Comment-only lines and blank lines need nothing. Do not
+delete, disable, reorder, or reformat any code — comment it. When done, run
+the test suite and confirm it still passes.
+"""
+
+[[transition]]
+from  = "comment"
+to    = "done"
+
+  # Every non-blank code line carries a comment (the checker scans all
+  # .py / .c / .go files under the project root; a line that is not blank,
+  # not comment-only, and contains no comment marker is uncommented).
+  [[transition.gate]]
+  type        = "command"
+  name        = "every_line_commented"
+  command     = '''python3 -c "import sys,glob; marks={'py':'#','c':'//','go':'//'}; bad=['%s:%d' % (f,i+1) for ext,m in marks.items() for f in sorted(glob.glob('**/*.'+ext,recursive=True)) for i,l in enumerate(open(f).read().splitlines()) if l.strip() and not l.lstrip().startswith(m) and m not in l]; print('uncommented:', bad or 'none'); sys.exit(1 if bad else 0)"'''
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 60
+
+  # The code is intact: the suite is green (commenting must not break it).
+  [[transition.gate]]
+  type        = "command"
+  name        = "tests_pass"
+  command     = "{inputs.test_command}"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 120
