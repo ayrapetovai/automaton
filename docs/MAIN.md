@@ -79,6 +79,11 @@ the work on its own — if the MCP call is mandatory, the gate does not open.
 - Tactic selection is done by the analyst subagent based on the code in the
   repository.
 - The workstream project (Python prototype) is not reused and not touched.
+- Command confirmation (2026-12-13): every command from the LLM is checked by
+  the command safety check subagent; not suspicious commands run
+  automatically, suspicious ones are escalated to the user with the subagent's
+  descriptions (command + each subcommand). Replaces "commands only with user
+  confirmation" in the MVP.
 
 ## MVP (fixed proposal, under discussion)
 
@@ -88,8 +93,11 @@ The first version of automaton:
    streaming.
 2. OpenAI client: chat completions with tool calls (OpenAI-compatible
    endpoint, configurable base URL).
-3. LLM tools: read file, write file, run command (commands only with user
-   confirmation).
+3. LLM tools: read file, write file, run command. Commands are checked by the
+   command safety check subagent: not suspicious commands run without user
+   confirmation; suspicious commands — the subagent produces a description of
+   the command and of each subcommand, and asks the user for confirmation
+   with these descriptions.
 4. Tactic loader from files (format: TOML) + FSM core: states, transitions,
    validation of transition admissibility.
 5. Gates on transitions: the subagent receives the context summarization and

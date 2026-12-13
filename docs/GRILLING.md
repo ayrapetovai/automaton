@@ -266,11 +266,26 @@ opencode's NUDGE), then an error).
 - Roles in automaton: transition gate (verdict + route), analyst (tactic
   selection and work-report checking, 4.1 + step 1 question 2), summarization
   (compaction), user-request parsing (MAIN.md: question/command, grammar,
-  links and files), command safety check (MAIN.md: sudo).
+  links and files), command safety check (checks every LLM command; sudo is
+  one of the cases — see "Command check" below).
 
 Checking the work report (the decision on step 1 question 2) is the role of
 the "analyst"; since the subagent mechanism is unified, no separate entity is
 needed for this.
+
+### Command check — DECISION ACCEPTED (2026-12-13)
+
+Every command the LLM requests to run passes the command safety check
+subagent before execution (the mechanism of this section: session copy +
+task + mandatory parseable answer format):
+
+- not suspicious — the command runs without asking the user;
+- suspicious — the subagent produces a description of the whole command and
+  of each subcommand, and asks the user for confirmation with these
+  descriptions.
+
+This replaces the earlier MVP formulation "commands only with user
+confirmation". The criteria for "suspicious" are tuned at the code stage.
 
 ## Step 5. Stage 0 outcome — CLOSED (2026-12-13)
 

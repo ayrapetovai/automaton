@@ -116,7 +116,8 @@ one reminder, then an error).
   separately per role.
 - Roles: transition gate; analyst (tactic selection + report checking);
   summarization; user-request parsing (MAIN.md: question/command, grammar,
-  links and files); command safety check (sudo).
+  links and files); command safety check (checks every LLM command; sudo is
+  one of the cases).
 
 ## 7. Analyst
 
@@ -146,8 +147,11 @@ one reminder, then an error).
 
 1. CLI dialogue loop (terminal, streaming).
 2. OpenAI client: chat completions + tool calls, configurable base URL.
-3. LLM tools: read file, write file, run command (commands — with user
-   confirmation).
+3. LLM tools: read file, write file, run command. Commands are checked by the
+   command safety check subagent: not suspicious commands run without user
+   confirmation; suspicious commands — the subagent produces a description of
+   the command and of each subcommand, and asks the user for confirmation
+   with these descriptions.
 4. TOML tactic loader + FSM core (states, transitions, validation).
 5. Gates: subagent verdictor on the checkpoint (allow / deny + route).
 6. One built-in tactic (fix_bug).
