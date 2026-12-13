@@ -144,18 +144,23 @@ to   = "done"
     #[tokio::test]
     async fn an_id_that_cannot_be_a_file_name_is_rejected() {
         // A malicious tactic id must not write outside the tactics directory.
-        let dir = temp_dir("escape");
-        let source = dir.join("evil.toml");
+        // The layout (base/tactics + base/evil.toml) keeps even an escaped
+        // write (`../escaped` → base/escaped.toml) inside the test's own
+        // temp tree, so the test is hermetic under mutation too.
+        let base = temp_dir("escape");
+        let dir = base.join("tactics");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = base.join("evil.toml");
         std::fs::write(&source, TACTIC.replace("installed_demo", "../escaped")).unwrap();
         assert!(install_into(source.to_str().unwrap(), &dir).await.is_err());
-        assert!(!dir.parent().unwrap().join("escaped.toml").exists());
+        assert!(!base.join("escaped.toml").exists());
         let written: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(written, ["evil.toml"]); // only the source, nothing installed
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(written.is_empty(), "nothing may be installed: {written:?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]
