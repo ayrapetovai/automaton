@@ -10,7 +10,7 @@ pub const ABORTED: &str = "aborted";
 
 /// A tactic: states + transitions + gates in one TOML file
 /// (TACTIC_FORMAT.md).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Tactic {
     pub tactic: Header,
     #[serde(default)]
@@ -27,7 +27,7 @@ pub struct Tactic {
 /// `applies_when` are consumed by versioning checks and the analyst
 /// (stage 5).
 #[allow(dead_code)]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Header {
     pub id: String,
     #[serde(default = "default_version")]
@@ -48,7 +48,7 @@ fn default_version() -> u32 {
 /// A typed tactic input parameter, filled in by the analyst or the user;
 /// the metadata fields are consumed by the analyst (stage 5).
 #[allow(dead_code)]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct InputParam {
     #[serde(rename = "type")]
     pub kind: String,
@@ -58,7 +58,7 @@ pub struct InputParam {
     pub description: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct State {
     pub id: String,
     #[serde(default)]

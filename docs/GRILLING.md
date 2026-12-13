@@ -298,3 +298,60 @@ confirmation". The criteria for "suspicious" are tuned at the code stage.
 - All steps 1–4 are closed, the decisions are consolidated into one design
   document (docs/DESIGN.md).
 - After that — stage 1 (harness skeleton: cargo, CLI dialogue, OpenAI client).
+
+## Stage 5 implementation — CLOSED (2026-12-13)
+
+Code-stage decisions for the analyst + strategies + built-in tactic, adopted
+while implementing stage 5 (PLAN.md):
+
+### 5.1 When the analyst runs — DECISION ACCEPTED (2026-12-13)
+
+The analyst proposal runs once, on the **first user message**, and only when
+no tactic was given on the command line (`--tactic` wins and skips the
+proposal entirely). The catalog is assembled at startup: the built-in
+`fix_bug` (compiled in, decision 2), the user tactics directory
+`<config>/automaton/tactics` (decision 3, via the `dirs` crate), and — when
+`--strategy <dir>` is given — the strategy directory's tactics plus manifest
+validation (every tactic the manifest references must resolve; a missing one
+is a startup error). On an id collision the later source wins: strategy
+directory > user directory > built-in. Broken tactic files are reported and
+skipped so one bad file cannot kill the session.
+
+### 5.2 The confirmation prompt — DECISION ACCEPTED (2026-12-13)
+
+GRILLING 4.4 (user confirms by default: accept / replace tactic / reject) is
+realized as one inline prompt showing the proposal (tactic id, justification,
+parameters): **Enter** accepts, **a catalog tactic id** replaces, **anything
+else** rejects. The accepted choice is journaled (`analyst_selected` with the
+justification and parameters). A failed analyst call or an empty proposal
+("no tactic fits") leaves the session tactic-free — the dialogue continues
+without a workflow.
+
+### 5.3 Input resolution — DECISION ACCEPTED (2026-12-13)
+
+The analyst's parameters become the tactic inputs. The user's `--input`
+values **win** over the analyst's parameters (the user speaks last).
+Activation validates that every required input is filled — a missing one is
+a clear error listing the inputs and the `--input KEY=<value>` remedy, and no
+tactic is activated (fail closed, consistent with the gate philosophy).
+
+### 5.4 The work-report check inside gate evaluation — DECISION ACCEPTED
+
+TACTIC_FORMAT.md 1a (the report is checked by the analyst subagent against
+the actual project state) is wired into `gate::evaluate`: a candidate
+transition whose declared gates all open is then checked by the analyst; a
+discrepancy — or a failed check — closes the transition (fail closed) and is
+journaled as a `gate_denied` with gate name `report_check`, route
+`retry_llm`, and the discrepancy list in the reason. The analyst receives
+the state goal, the report, and the transition's gate descriptions.
+
+### 5.5 Analyst rights — DECISION ACCEPTED (2026-12-13)
+
+GRILLING 4.1 (read-only in the project, writes only to the temp directory)
+is realized with the tool subset `read_file` + `write_file`; every
+`write_file` call is checked against the system temp directory (lexical
+normalization of `..`, symlink-tolerant). **Command execution is not offered
+to the analyst in the MVP** — a shell cannot be confined to read-only without
+OS-level sandboxing (deferred; the analyst assembles and checks fragments in
+the temp folder, as 4.1 anticipates). The analyst loop is capped at 25 tool
+rounds.

@@ -179,11 +179,48 @@ Implementation notes:
   ask_user → permit → transition; no_escalate: 4 denials → pause → `/gate
   override`; lazy compaction incl. update mode (journal `compacted` events).
 
-## Stage 5 — analyst + strategies + built-in tactic
+## Stage 5 — analyst + strategies + built-in tactic (DONE, 2026-12-13)
 
 Analyst subagent (tactic selection, work-report checking, read-only in
 project + `/tmp` writes); strategy manifest loading; built-in `fix_bug` tactic
 compiled in (decision 2); user tactics directory (decision 3).
+
+Implementation notes:
+
+- `src/catalog.rs`: the tactic catalog — the built-in `fix_bug`
+  (`include_str!`, `tactics/fix_bug.toml`), the user tactics directory
+  `<config>/automaton/tactics` (`dirs` crate, XDG_CONFIG_HOME/~/.config on
+  Linux), and the strategy directory. Id collisions: strategy directory >
+  user directory > built-in; broken files are skipped with a warning.
+- `src/strategy.rs`: `strategy.toml` manifest loader + validation (id/title
+  required; `tactics` + `optional_tactics` lists; every referenced tactic
+  must resolve in the catalog — a missing one is a startup error).
+- `src/analyst.rs`: the analyst subagent (unified mechanism: session copy +
+  task + mandatory JSON, one NUDGE). Tools: `read_file` anywhere,
+  `write_file` only inside the system temp directory (checked per call,
+  lexical `..` normalization, symlink-tolerant); no `run_command` in the MVP
+  (GRILLING 5.5). Two roles: `select` (tactic proposal from the catalog
+  listing, GRILLING 4.2) and `check_report` (work-report cross-check,
+  TACTIC_FORMAT.md 1a).
+- Selection flow (GRILLING 4.4): on the first user message without
+  `--tactic`, the analyst proposes a tactic; the user confirms inline —
+  Enter accepts, a catalog id replaces, anything else rejects. The accepted
+  choice is journaled (`analyst_selected`).
+- Inputs (GRILLING 5.3): the analyst's parameters become the tactic inputs;
+  `--input` values win. Activation validates that every required input is
+  filled (clear error, no activation).
+- Report checking is wired into `gate::evaluate`: a candidate whose declared
+  gates all open is then checked by the analyst; a discrepancy — or a failed
+  check — closes the transition (fail closed), journaled as `gate_denied`
+  with gate `report_check` and the discrepancy list (GRILLING 5.4).
+- `--analyst-model` / `AUTOMATON_ANALYST_MODEL` (defaults to the main model);
+  `--strategy <dir>` / `AUTOMATON_STRATEGY`.
+- Verified: 91 unit tests (catalog assembly/collisions/manifest validation,
+  analyst path sandbox + JSON formats, report-situation text); end-to-end
+  against a mock — analyst select → accept → activation → gate → report
+  check → transition; replace with missing inputs → clean validation error;
+  reject → session continues tactic-free; report discrepancy → `report_check`
+  denial + correction.
 
 ## Stage 6 — fullness (post-MVP)
 

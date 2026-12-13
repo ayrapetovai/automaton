@@ -51,8 +51,11 @@ implemented: TOML tactic loader with structural validation, FSM core
 (`state_done` transitions, built-in DONE/ABORTED terminals) and the session
 journal. Stage 4 is implemented: transition gates (command / llm / mcp) with
 verdict + deny routes, the 3-attempt safety net, escalation modes,
-`/gate override`, and lazy session compaction. The implementation plan and
-stage progress are tracked in [`PLAN.md`](PLAN.md).
+`/gate override`, and lazy session compaction. Stage 5 is implemented: the
+analyst subagent (tactic selection from the catalog, work-report checking),
+strategy manifests, the built-in `fix_bug` tactic, and the user tactics
+directory. The implementation plan and stage progress are tracked in
+[`PLAN.md`](PLAN.md).
 
 ## Platforms
 

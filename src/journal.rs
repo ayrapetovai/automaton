@@ -19,6 +19,13 @@ pub struct Journal {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     SessionStart { tactic: String, entry: String },
+    /// The analyst proposed a tactic and the user confirmed it (GRILLING
+    /// 4.2/4.4); parameters are the resolved tactic inputs.
+    AnalystSelected {
+        tactic: String,
+        justification: String,
+        parameters: Vec<(String, String)>,
+    },
     StateEntered { state: String },
     Transition { from: String, to: String, report: String },
     ToolFile { operation: &'static str, path: String },

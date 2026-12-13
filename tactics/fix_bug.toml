@@ -1,0 +1,100 @@
+# The built-in general-purpose tactic (MAIN.md MVP item 6), compiled into
+# the binary (PLAN.md decision 2). Follows the TACTIC_FORMAT.md example;
+# commands reference {inputs.*} so the analyst (or --input) fills them in.
+
+[tactic]
+id           = "fix_bug"
+version      = 1
+title        = "Fix a bug"
+description  = "Reproduce the bug, write the report, fix the root cause, verify."
+applies_when = "There is a bug report or a reproducible failure; the code must be fixed."
+entry        = "reproduce"
+
+[inputs.bug_report]
+type        = "string"
+required    = true
+description = "Bug report text or reproduction steps."
+
+[inputs.repo_root]
+type        = "path"
+required    = true
+description = "Project root to work in."
+
+[inputs.test_command]
+type        = "string"
+required    = true
+description = "Command that runs the test suite, e.g. `cargo test`."
+
+[[state]]
+id    = "reproduce"
+title = "Reproduce the bug"
+kind  = "task"
+goal  = """
+Find and run a scenario that reproduces the bug from the bug report.
+Capture the failing output in repro.log in the project root.
+"""
+
+[[state]]
+id    = "report"
+title = "Write the reproduction report"
+kind  = "task"
+goal  = "Describe the scenario and the observed failure precisely."
+
+[[state]]
+id    = "fix"
+title = "Fix the code"
+kind  = "task"
+goal  = "Fix the root cause of the bug with a minimal change."
+
+[[state]]
+id    = "verify"
+title = "Verify the fix"
+kind  = "task"
+goal  = "Run the test suite and confirm the fix; repro.log must no longer show the failure."
+
+[[transition]]
+from = "reproduce"
+to   = "report"
+
+  [[transition.gate]]
+  type        = "command"
+  name        = "repro_exists"
+  command     = "test -s repro.log"
+  cwd         = "{inputs.repo_root}"
+  timeout_sec = 120
+
+  [[transition.gate]]
+  type  = "llm"
+  name  = "repro_sensible"
+  check = """
+  Is it true that the captured scenario really reproduces the described
+  bug, and that the output in repro.log shows exactly it, not a neighboring
+  error?
+  """
+
+[[transition]]
+from = "report"
+to   = "fix"
+
+[[transition]]
+from  = "fix"
+to    = "verify"
+
+  # Required MCP call (MAIN.md): becomes required = true when MCP support
+  # arrives (stage 6); until then a required gate cannot open.
+  [[transition.gate]]
+  type     = "mcp"
+  name     = "mcp_used"
+  server   = "semantic-memory"
+  tool     = "code_search"
+  required = false
+
+[[transition]]
+from = "verify"
+to   = "done"
+
+  [[transition.gate]]
+  type        = "command"
+  name        = "tests_pass"
+  command     = "{inputs.test_command}"
+  timeout_sec = 600

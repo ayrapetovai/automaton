@@ -30,6 +30,21 @@ impl Client {
     /// Sends a non-streaming chat completion request (used by subagents).
     pub async fn chat(&self, model: &str, messages: &[Message]) -> Result<Message> {
         let request = build_request(model, messages, None, false);
+        self.complete(request).await
+    }
+
+    /// Non-streaming chat completion with tools (the analyst subagent loop).
+    pub async fn chat_with_tools(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: &[ToolDef],
+    ) -> Result<Message> {
+        let request = build_request(model, messages, Some(tools), false);
+        self.complete(request).await
+    }
+
+    async fn complete(&self, request: ChatRequest) -> Result<Message> {
         let response = self.send(&request).await?;
         let completion: ChatCompletion = response
             .json()

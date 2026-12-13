@@ -4,6 +4,8 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail, Context};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::analyst;
+use crate::catalog::Catalog;
 use crate::compaction;
 use crate::config::Config;
 use crate::fsm::Fsm;
@@ -22,6 +24,9 @@ struct TacticRuntime {
     fsm: Fsm,
     journal: Journal,
     gates: GateState,
+    /// The resolved tactic inputs (`--input` values + the analyst's
+    /// parameters); `{inputs.*}` references in gates resolve against them.
+    inputs: std::collections::HashMap<String, String>,
 }
 
 /// Terminal dialogue loop: read user input, stream the assistant's answer,
@@ -31,9 +36,23 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
     let mut lines = BufReader::new(stdin).lines();
 
     let mut tactic_runtime = match &config.tactic {
-        Some(path) => Some(activate_tactic(Path::new(path), session)?),
+        Some(path) => Some(activate_tactic(Path::new(path), config, session)?),
         None => None,
     };
+
+    // Without an explicit tactic the analyst proposes one from the catalog
+    // (GRILLING 4.2), confirmed by the user (GRILLING 4.4).
+    let catalog = match &config.tactic {
+        Some(_) => None,
+        None => match Catalog::load(config.strategy.as_deref().map(Path::new)) {
+            Ok(catalog) => Some(catalog),
+            Err(error) => {
+                eprintln!("catalog: {error:#}; no tactic proposal is available");
+                None
+            }
+        },
+    };
+    let mut proposed = false;
 
     loop {
         print!("> ");
@@ -66,6 +85,16 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
         session.push(Message::User {
             content: input.to_string(),
         });
+
+        // The first message starts the analyst proposal (once, and only when
+        // no tactic was given on the command line).
+        if !proposed && tactic_runtime.is_none() {
+            proposed = true;
+            if let Some(catalog) = catalog.as_ref() {
+                select_tactic(client, config, session, &mut lines, catalog, &mut tactic_runtime)
+                    .await;
+            }
+        }
 
         // Agentic loop: the model may call tools until it produces a plain
         // answer.
@@ -143,8 +172,41 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
 
 /// Loads and activates a tactic: validation, journal, FSM at the entry
 /// state, tactic context in the system prompt.
-fn activate_tactic(path: &Path, session: &mut Session) -> Result<TacticRuntime> {
+fn activate_tactic(path: &Path, config: &Config, session: &mut Session) -> Result<TacticRuntime> {
     let loaded = tactic::load(path)?;
+    activate(loaded, config.inputs.clone(), session)
+}
+
+/// Activates a parsed tactic with the given resolved inputs (the `--input`
+/// values, or the analyst's parameters); validates the required inputs.
+fn activate(
+    loaded: tactic::Tactic,
+    inputs: std::collections::HashMap<String, String>,
+    session: &mut Session,
+) -> Result<TacticRuntime> {
+    // Every required input must be filled before the workflow starts
+    // (TACTIC_FORMAT.md: inputs are filled by the analyst or the user).
+    let mut missing: Vec<&str> = loaded
+        .inputs
+        .iter()
+        .filter(|(name, input)| input.required && !inputs.contains_key(*name))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    missing.sort_unstable();
+    if !missing.is_empty() {
+        bail!(
+            "the tactic `{}` requires the input(s) {} — pass --input {}=<value>, \
+             or let the analyst fill them in",
+            loaded.tactic.id,
+            missing
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            missing[0]
+        );
+    }
+
     let entry = loaded.tactic.entry.clone();
     let fsm = Fsm::new(loaded)?;
     let journal = Journal::open(&journal::new_session_id())?;
@@ -157,9 +219,95 @@ fn activate_tactic(path: &Path, session: &mut Session) -> Result<TacticRuntime> 
         fsm,
         journal,
         gates: GateState::default(),
+        inputs,
     };
     refresh_prompt(Some(&runtime), session);
     Ok(runtime)
+}
+
+/// The analyst proposal (GRILLING 4.2/4.4): the analyst selects a tactic
+/// from the catalog; the user confirms by default — accept / replace tactic
+/// / reject. On accept the tactic is activated with the analyst's
+/// parameters as its inputs; the choice is journaled.
+async fn select_tactic(
+    client: &Client,
+    config: &Config,
+    session: &mut Session,
+    lines: &mut LineReader,
+    catalog: &Catalog,
+    tactic: &mut Option<TacticRuntime>,
+) {
+    println!("[analyst] selecting a tactic for the request…");
+    let proposal = match analyst::select(client, config, session.messages(), catalog).await {
+        Ok(proposal) => proposal,
+        Err(error) => {
+            eprintln!("analyst selection failed ({error:#}); no tactic was activated");
+            return;
+        }
+    };
+
+    let tactic_id = proposal.tactic.trim();
+    if tactic_id.is_empty() {
+        println!("[analyst] no tactic in the catalog fits this request");
+        return;
+    }
+
+    println!("[analyst] tactic `{tactic_id}`");
+    if !proposal.justification.is_empty() {
+        println!("    justification: {}", proposal.justification);
+    }
+    for (name, value) in &proposal.parameters {
+        println!("    input `{name}` = {value}");
+    }
+    println!("    [Enter] accept   [a tactic id] replace   anything else rejects");
+
+    let answer = match gate::prompt_user(lines, "    confirm:").await {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("failed to read the confirmation ({error:#}); no tactic was activated");
+            return;
+        }
+    };
+
+    let chosen = match answer.trim() {
+        "" => tactic_id.to_string(),
+        other => {
+            if catalog.get(other).is_none() {
+                println!("`{other}` is not in the catalog; no tactic was activated");
+                return;
+            }
+            other.to_string()
+        }
+    };
+
+    let Some(loaded) = catalog.get(&chosen).cloned() else {
+        eprintln!("`{chosen}` could not be loaded; no tactic was activated");
+        return;
+    };
+
+    // The user's `--input` values win over the analyst's parameters.
+    let mut inputs = proposal.parameters.clone();
+    inputs.extend(config.inputs.iter().map(|(k, v)| (k.clone(), v.clone())));
+
+    let runtime = match activate(loaded, inputs, session) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("activation failed ({error:#}); no tactic was activated");
+            return;
+        }
+    };
+
+    runtime.journal.record(&Event::AnalystSelected {
+        tactic: chosen.clone(),
+        justification: proposal.justification.clone(),
+        parameters: proposal
+            .parameters
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    });
+    *tactic = Some(runtime);
+    println!("[tactic] `{chosen}` activated");
 }
 
 fn refresh_prompt(tactic: Option<&TacticRuntime>, session: &mut Session) {
@@ -388,6 +536,8 @@ async fn state_done(
         &mut runtime.fsm,
         &runtime.journal,
         &mut runtime.gates,
+        &runtime.inputs,
+        &report,
         &candidates,
     )
     .await?;

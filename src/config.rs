@@ -41,6 +41,16 @@ pub struct Cli {
     /// DESIGN.md section 6: models are configured per role).
     #[arg(long, env = "AUTOMATON_SUMMARY_MODEL")]
     pub summary_model: Option<String>,
+
+    /// Model for the analyst subagent (defaults to the main model; DESIGN.md
+    /// section 6: models are configured per role).
+    #[arg(long, env = "AUTOMATON_ANALYST_MODEL")]
+    pub analyst_model: Option<String>,
+
+    /// Strategy directory (containing `strategy.toml`) that defines the
+    /// tactic catalog for the analyst.
+    #[arg(long, env = "AUTOMATON_STRATEGY")]
+    pub strategy: Option<String>,
 }
 
 impl Cli {
@@ -59,7 +69,9 @@ pub struct Config {
     pub safety_model: String,
     pub gate_model: String,
     pub summary_model: String,
+    pub analyst_model: String,
     pub tactic: Option<String>,
+    pub strategy: Option<String>,
     pub context_window: usize,
     /// Tactic input values from `--input KEY=VALUE`.
     pub inputs: std::collections::HashMap<String, String>,
@@ -78,6 +90,10 @@ impl Config {
             .summary_model
             .clone()
             .unwrap_or_else(|| cli.model.clone());
+        let analyst_model = cli
+            .analyst_model
+            .clone()
+            .unwrap_or_else(|| cli.model.clone());
         let inputs = parse_inputs(&cli.input)?;
         Ok(Self {
             base_url: cli.base_url,
@@ -85,7 +101,9 @@ impl Config {
             safety_model,
             gate_model,
             summary_model,
+            analyst_model,
             tactic: cli.tactic,
+            strategy: cli.strategy,
             context_window: cli.context_window,
             inputs,
             api_key,

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use tokio::io::{BufReader, Lines};
 
+use crate::analyst;
 use crate::compaction;
 use crate::config::Config;
 use crate::fsm::Fsm;
@@ -182,9 +183,13 @@ pub enum GateDecision {
     Paused(String),
 }
 
+/// The journal gate name of the analyst work-report check.
+const REPORT_CHECK_GATE: &str = "report_check";
+
 /// Evaluates the gates of the candidate transitions (in declaration order);
-/// the first candidate whose gates all open is allowed. On a denial the
-/// route is resolved (mode + safety net) and ask_user may escalate inline.
+/// the first candidate whose gates all open — and whose work report the
+/// analyst confirms — is allowed. On a denial the route is resolved (mode +
+/// safety net) and ask_user may escalate inline.
 ///
 /// With several candidates, only the first denied candidate's `(from, to)`
 /// pair carries the attempt counter — deterministic and matches the
@@ -197,6 +202,8 @@ pub async fn evaluate(
     fsm: &mut Fsm,
     journal: &Journal,
     gates: &mut GateState,
+    inputs: &HashMap<String, String>,
+    report: &str,
     candidates: &[Transition],
 ) -> Result<GateDecision> {
     let from = fsm.current().to_string();
@@ -207,7 +214,7 @@ pub async fn evaluate(
         let attempt = gates.attempts.count(&from, &to) + 1;
         let mut denial: Option<GateOutcomeDetail> = None;
         for gate in &candidate.gate {
-            match run_gate(client, config, history, gate, &from, &to, attempt).await? {
+            match run_gate(client, config, inputs, history, gate, &from, &to, attempt).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Deny(detail) => {
                     denial = Some(detail);
@@ -215,15 +222,43 @@ pub async fn evaluate(
                 }
             }
         }
-        match denial {
+        let denial = match denial {
+            Some(detail) => Some(detail),
             None => {
-                gates.attempts.clear(&from, &to);
-                return Ok(GateDecision::Allow(to));
-            }
-            Some(detail) => {
-                if first_denial.is_none() {
-                    first_denial = Some((to, detail));
+                // All declared gates opened; the analyst subagent checks the
+                // work report before the transition is applied
+                // (TACTIC_FORMAT.md 1a). A discrepancy — or a failed check —
+                // closes the transition (fail closed).
+                match analyst::check_report(
+                    client,
+                    config,
+                    history,
+                    &report_situation(fsm, candidate, report),
+                )
+                .await
+                {
+                    Ok(verdict) if verdict.matches => {
+                        gates.attempts.clear(&from, &to);
+                        return Ok(GateDecision::Allow(to));
+                    }
+                    Ok(verdict) => Some(report_denial(verdict)),
+                    Err(error) => Some(GateOutcomeDetail {
+                        gate: REPORT_CHECK_GATE.to_string(),
+                        reason: format!(
+                            "the report check failed ({error:#}); treated as a discrepancy"
+                        ),
+                        route: Route::RetryLlm,
+                        requirement: Some(
+                            "the work report must be confirmed by the analyst".to_string(),
+                        ),
+                        output: None,
+                    }),
                 }
+            }
+        };
+        if let Some(detail) = denial {
+            if first_denial.is_none() {
+                first_denial = Some((to, detail));
             }
         }
     }
@@ -351,6 +386,7 @@ fn correction(
 async fn run_gate(
     client: &Client,
     config: &Config,
+    inputs: &HashMap<String, String>,
     history: &[Message],
     gate: &Gate,
     from: &str,
@@ -364,7 +400,7 @@ async fn run_gate(
             cwd,
             timeout_sec,
             env,
-        } => Ok(command_gate(config, name, command, cwd.as_deref(), *timeout_sec, env.as_ref()).await),
+        } => Ok(command_gate(inputs, name, command, cwd.as_deref(), *timeout_sec, env.as_ref()).await),
         Gate::Llm { name, check } => {
             llm_gate(client, config, history, name, check, from, to, attempt).await
         }
@@ -377,19 +413,94 @@ async fn run_gate(
     }
 }
 
+/// The denial of the analyst work-report check (TACTIC_FORMAT.md 1a).
+fn report_denial(verdict: analyst::ReportVerdict) -> GateOutcomeDetail {
+    let mut reason = verdict.reason;
+    if !verdict.discrepancies.is_empty() {
+        if !reason.is_empty() {
+            reason.push('\n');
+        }
+        reason.push_str("discrepancies:");
+        for item in &verdict.discrepancies {
+            reason.push_str(&format!("\n  - {item}"));
+        }
+    }
+    if reason.is_empty() {
+        reason = "the report does not match the project state".to_string();
+    }
+    GateOutcomeDetail {
+        gate: REPORT_CHECK_GATE.to_string(),
+        reason,
+        route: Route::RetryLlm,
+        requirement: Some("make the report match the actual project state".to_string()),
+        output: None,
+    }
+}
+
+/// The situation block for the analyst's report check: the current state,
+/// the report, and the transition's gates.
+fn report_situation(fsm: &Fsm, transition: &Transition, report: &str) -> String {
+    let mut situation = String::new();
+    if let Some(state) = fsm.current_state() {
+        situation.push_str(&format!(
+            "Current state: {} — {}\nGoal: {}\n",
+            state.id, state.title, state.goal
+        ));
+    }
+    situation.push_str(&format!("The LLM reports:\n{report}\n"));
+    situation.push_str(&format!(
+        "The transition `{}` → `{}` opens only if the report is true. \
+         Gates on the transition:\n",
+        fsm.current(),
+        transition.to
+    ));
+    for gate in &transition.gate {
+        situation.push_str(&format!("  - {}\n", describe_gate(gate)));
+    }
+    situation
+}
+
+fn describe_gate(gate: &Gate) -> String {
+    match gate {
+        Gate::Command { name, command, .. } => {
+            format!("command `{name}`: `{command}` (success = exit code 0)")
+        }
+        Gate::Llm { name, check } => format!("llm `{name}`: {check}"),
+        Gate::Mcp {
+            name,
+            server,
+            tool,
+            required,
+        } => format!("mcp `{name}`: {server}.{tool} (required: {required})"),
+    }
+}
+
 /// The command gate: the harness executes the command itself; success is
 /// rc == 0 (TACTIC_FORMAT.md). Output is clipped to the gate limit.
 async fn command_gate(
-    config: &Config,
+    inputs: &HashMap<String, String>,
     name: &str,
     command: &str,
     cwd: Option<&str>,
     timeout_sec: Option<u64>,
     env: Option<&HashMap<String, String>>,
 ) -> GateOutcome {
-    // cwd may reference {inputs.*} (resolved from --input values).
+    // The command and the cwd may reference {inputs.*} (resolved from the
+    // session inputs: --input values, analyst parameters).
+    let command = match resolve_inputs(command, inputs) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return GateOutcome::Deny(GateOutcomeDetail {
+                gate: name.to_string(),
+                reason: error,
+                route: Route::RetryLlm,
+                requirement: None,
+                output: None,
+            })
+        }
+    };
     let cwd = match cwd {
-        Some(template) => match resolve_inputs(template, &config.inputs) {
+        Some(template) => match resolve_inputs(template, inputs) {
             Ok(resolved) => Some(resolved),
             Err(error) => {
                 return GateOutcome::Deny(GateOutcomeDetail {
@@ -404,7 +515,7 @@ async fn command_gate(
         None => None,
     };
 
-    let (code, output) = run_gate_command(command, cwd.as_deref(), env, timeout_sec).await;
+    let (code, output) = run_gate_command(&command, cwd.as_deref(), env, timeout_sec).await;
     if code == 0 {
         GateOutcome::Pass
     } else {
@@ -436,7 +547,7 @@ fn resolve_inputs(
             Some(value) => resolved.push_str(value),
             None => {
                 return Err(format!(
-                    "the cwd references the unset input `{key}`; pass --input {key}=<value>"
+                    "the command references the unset input `{key}`; pass --input {key}=<value>"
                 ))
             }
         }
@@ -814,8 +925,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn command_gate_passes_on_zero_exit() {
-        let config = test_config();
-        match command_gate(&config, "ok", "true", None, None, None).await {
+        let inputs = HashMap::new();
+        match command_gate(&inputs, "ok", "true", None, None, None).await {
             GateOutcome::Pass => {}
             _ => panic!("`true` must open the gate"),
         }
@@ -824,8 +935,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn command_gate_denies_with_output_on_failure() {
-        let config = test_config();
-        match command_gate(&config, "fail", "echo oops >&2; exit 3", None, None, None).await {
+        let inputs = HashMap::new();
+        match command_gate(&inputs, "fail", "echo oops >&2; exit 3", None, None, None).await {
             GateOutcome::Deny(detail) => {
                 assert!(
                     detail.reason.contains("code 3"),
@@ -841,13 +952,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn command_gate_honors_cwd_inputs() {
-        let mut config = test_config();
-        config.inputs.insert("dir".to_string(), "/tmp".to_string());
-        match command_gate(&config, "cwd", "test -d .", Some("{inputs.dir}"), None, None).await {
+        let mut inputs = HashMap::new();
+        inputs.insert("dir".to_string(), "/tmp".to_string());
+        match command_gate(&inputs, "cwd", "test -d .", Some("{inputs.dir}"), None, None).await {
             GateOutcome::Pass => {}
             _ => panic!("the resolved cwd must work"),
         }
-        match command_gate(&config, "cwd", "true", Some("{inputs.nope}"), None, None).await {
+        match command_gate(&inputs, "cwd", "true", Some("{inputs.nope}"), None, None).await {
             GateOutcome::Deny(detail) => {
                 assert!(detail.reason.contains("nope"), "unexpected: {}", detail.reason);
             }
@@ -855,17 +966,31 @@ mod tests {
         }
     }
 
-    fn test_config() -> Config {
-        Config {
-            base_url: "http://127.0.0.1:1/v1".to_string(),
-            model: "test".to_string(),
-            safety_model: "test".to_string(),
-            gate_model: "test".to_string(),
-            summary_model: "test".to_string(),
-            tactic: None,
-            context_window: 128_000,
-            inputs: HashMap::new(),
-            api_key: "test".to_string(),
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_gate_resolves_inputs_in_the_command() {
+        let mut inputs = HashMap::new();
+        inputs.insert("echo_cmd".to_string(), "true".to_string());
+        match command_gate(&inputs, "cmd", "{inputs.echo_cmd}", None, None, None).await {
+            GateOutcome::Pass => {}
+            _ => panic!("the resolved command must run"),
         }
+        match command_gate(&inputs, "cmd", "{inputs.nope}", None, None, None).await {
+            GateOutcome::Deny(detail) => {
+                assert!(detail.reason.contains("nope"), "unexpected: {}", detail.reason);
+            }
+            _ => panic!("an unset input in the command must close the gate"),
+        }
+    }
+
+    #[test]
+    fn report_situation_describes_state_report_and_gates() {
+        let parsed = crate::tactic::parse(crate::tactic::FIX_BUG).unwrap();
+        let transition = parsed.transition[0].clone();
+        let fsm = Fsm::new(parsed).unwrap();
+        let situation = report_situation(&fsm, &transition, "did the work");
+        assert!(situation.contains("Current state: reproduce"));
+        assert!(situation.contains("did the work"));
+        assert!(situation.contains("command `repro_exists`"));
     }
 }

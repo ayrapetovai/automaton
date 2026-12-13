@@ -1,3 +1,5 @@
+mod analyst;
+mod catalog;
 mod compaction;
 mod config;
 mod fsm;
@@ -5,6 +7,7 @@ mod gate;
 mod journal;
 mod llm;
 mod session;
+mod strategy;
 mod subagent;
 mod tactic;
 mod tools;

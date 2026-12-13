@@ -126,7 +126,7 @@ fn assistant_content(message: &Message) -> Option<&str> {
 
 /// Parses a JSON object out of a model response: bare JSON first, then the
 /// outermost `{...}` span (tolerating code fences and surrounding prose).
-fn extract_json(text: &str) -> Result<serde_json::Value> {
+pub fn extract_json(text: &str) -> Result<serde_json::Value> {
     let trimmed = text.trim();
     if let Ok(value) = serde_json::from_str(trimmed) {
         return Ok(value);
