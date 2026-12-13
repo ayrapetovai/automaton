@@ -75,7 +75,9 @@ Escalation modes (switched by the user, per session):
 - `force_escalate` — every deny goes straight to `ask_user`;
 - `no_escalate` — no escalations: the model is run through the gate until it
   passes or exhausts the limit (behavior when the limit is exhausted — decide
-  at the code stage: candidates auto-pause / auto-abort).
+  at the code stage: candidates auto-pause / auto-abort). Resolved
+  2026-12-13 (PLAN.md decision 1): auto-pause with a report; the session
+  waits for `/gate override` or `/gate resume`.
 
 Override: only a user command (`/gate override`), automatic bypass forbidden,
 every override goes to the journal. Rolling back file edits is not done in

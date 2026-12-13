@@ -30,6 +30,12 @@ impl Session {
         self.messages.push(message);
     }
 
+    /// Replaces the whole history (compaction: the checkpoint stands in for
+    /// the old messages, GRILLING step 2.5).
+    pub fn replace(&mut self, messages: Vec<Message>) {
+        self.messages = messages;
+    }
+
     /// Replaces the system prompt (the first message) — used to inject the
     /// active tactic context.
     pub fn update_system(&mut self, content: &str) {

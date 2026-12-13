@@ -196,6 +196,9 @@ apply to the session:
   limit is exhausted without escalation — to be clarified during
   implementation (candidates: auto-pause of the session with a report to the
   user / auto-abort); it is written to the journal.
+  RESOLVED (2026-12-13, PLAN.md decision 1): auto-pause with a report to
+  the user — the session waits for `/gate override` or `/gate resume`; the
+  pause is written to the journal.
 
 ### 3.4 Transition journal — DECISION ACCEPTED (2026-12-13)
 

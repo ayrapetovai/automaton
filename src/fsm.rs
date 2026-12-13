@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 
-use crate::tactic::{self, State, Tactic};
+use crate::tactic::{self, State, Tactic, Transition};
 
 /// Result of applying a transition.
 #[derive(Debug)]
@@ -29,7 +29,7 @@ impl Fsm {
         &self.tactic
     }
 
-    #[allow(dead_code)] // consumed from stage 4 (gate execution) and tests
+    /// The current state id.
     pub fn current(&self) -> &str {
         &self.current
     }
@@ -48,40 +48,47 @@ impl Fsm {
             || self.current_state().is_some_and(State::is_terminal)
     }
 
-    /// Applies the transition triggered by `state_done(state_id)`: `state_id`
-    /// must be the current state, and the current state must have exactly one
-    /// outgoing transition (several transitions need gate-based selection,
-    /// stage 4).
-    pub fn state_done(&mut self, state_id: &str) -> Result<AppliedTransition> {
-        if state_id != self.current {
-            bail!(
-                "state `{state_id}` is not the current state (`{}`)",
-                self.current
-            );
-        }
-        if self.is_terminal() {
-            bail!("already in the terminal state `{}`", self.current);
-        }
-        let outgoing: Vec<_> = self
-            .tactic
+    /// Outgoing transitions of the current state.
+    fn outgoing(&self) -> Vec<Transition> {
+        self.tactic
             .transition
             .iter()
             .filter(|transition| transition.from == self.current)
-            .collect();
-        match outgoing.len() {
-            0 => bail!("state `{}` has no outgoing transitions", self.current),
-            1 => {}
-            count => bail!(
-                "state `{}` has {count} outgoing transitions; \
-                 gate-based selection arrives in stage 4",
+            .cloned()
+            .collect()
+    }
+
+    /// Validates a `state_done(state_id)` call: `state_id` must be the
+    /// current state, the state must not be terminal, and there must be
+    /// transitions to consider. Returns the candidate transitions (several
+    /// candidates are disambiguated by their gates, DESIGN.md §4).
+    pub fn state_done_check(&self, state_id: &str) -> Result<Vec<Transition>, String> {
+        if state_id != self.current {
+            return Err(format!(
+                "state `{state_id}` is not the current state (`{}`)",
                 self.current
-            ),
+            ));
+        }
+        if self.is_terminal() {
+            return Err(format!("already in the terminal state `{}`", self.current));
+        }
+        let outgoing = self.outgoing();
+        if outgoing.is_empty() {
+            return Err(format!("state `{}` has no outgoing transitions", self.current));
+        }
+        Ok(outgoing)
+    }
+
+    /// Applies a transition to one of the current state's outgoing targets.
+    pub fn apply(&mut self, to: &str) -> Result<AppliedTransition> {
+        if !self.outgoing().iter().any(|t| t.to == to) {
+            bail!("`{to}` is not an outgoing transition of `{}`", self.current);
         }
         let applied = AppliedTransition {
             from: self.current.clone(),
-            to: outgoing[0].to.clone(),
+            to: to.to_string(),
         };
-        self.current = applied.to.clone();
+        self.current = to.to_string();
         Ok(applied)
     }
 
@@ -115,19 +122,22 @@ impl Fsm {
                 state.id, state.title, state.goal
             ));
         }
-        let outgoing: Vec<_> = self
-            .tactic
-            .transition
-            .iter()
-            .filter(|transition| transition.from == self.current)
-            .collect();
-        if outgoing.len() == 1 {
-            context.push_str(&format!(
+        let outgoing = self.outgoing();
+        match outgoing.len() {
+            0 => {}
+            1 => context.push_str(&format!(
                 "When the work in this state is complete, call the state_done \
                  tool with state_id \"{}\" and a report of what was done. \
                  The transition leads to `{}`.",
                 self.current, outgoing[0].to
-            ));
+            )),
+            count => context.push_str(&format!(
+                "When the work in this state is complete, call the state_done \
+                 tool with state_id \"{}\" and a report of what was done. \
+                 This state has {count} outgoing transitions; the transition \
+                 gates select among them.",
+                self.current
+            )),
         }
         context
     }
@@ -143,8 +153,8 @@ mod tests {
     }
 
     fn step(fsm: &mut Fsm) {
-        let id = fsm.current().to_string();
-        fsm.state_done(&id).unwrap();
+        let candidates = fsm.state_done_check(fsm.current()).unwrap();
+        fsm.apply(&candidates[0].to).unwrap();
     }
 
     #[test]
@@ -158,10 +168,9 @@ mod tests {
     #[test]
     fn state_done_walks_the_workflow() {
         let mut fsm = fixture();
-        let applied = {
-            let id = fsm.current().to_string();
-            fsm.state_done(&id).unwrap()
-        };
+        let candidates = fsm.state_done_check("reproduce").unwrap();
+        assert_eq!(candidates.len(), 1);
+        let applied = fsm.apply(&candidates[0].to).unwrap();
         assert_eq!(applied.from, "reproduce");
         assert_eq!(applied.to, "report");
         for _ in 0..3 {
@@ -174,9 +183,16 @@ mod tests {
 
     #[test]
     fn wrong_state_is_rejected() {
+        let fsm = fixture();
+        let error = fsm.state_done_check("fix").unwrap_err();
+        assert!(error.contains("not the current state"));
+        assert_eq!(fsm.current(), "reproduce");
+    }
+
+    #[test]
+    fn apply_rejects_unknown_target() {
         let mut fsm = fixture();
-        let error = fsm.state_done("fix").unwrap_err();
-        assert!(error.to_string().contains("not the current state"));
+        assert!(fsm.apply("nowhere").is_err());
         assert_eq!(fsm.current(), "reproduce");
     }
 
@@ -186,12 +202,12 @@ mod tests {
         for _ in 0..4 {
             step(&mut fsm);
         }
-        let error = fsm.state_done("done").unwrap_err();
-        assert!(error.to_string().contains("terminal"));
+        let error = fsm.state_done_check("done").unwrap_err();
+        assert!(error.contains("terminal"));
     }
 
     #[test]
-    fn ambiguous_transition_is_rejected_until_stage_4() {
+    fn multiple_candidates_are_returned_for_gate_selection() {
         let text = FIX_BUG.replace(
             "[[transition]]\nfrom = \"report\"\nto   = \"fix\"",
             "[[transition]]\nfrom = \"report\"\nto   = \"fix\"\n\n\
@@ -199,8 +215,8 @@ mod tests {
         );
         let mut fsm = Fsm::new(tactic::parse(&text).unwrap()).unwrap();
         step(&mut fsm); // reproduce → report
-        let error = fsm.state_done("report").unwrap_err();
-        assert!(error.to_string().contains("2 outgoing transitions"));
+        let candidates = fsm.state_done_check("report").unwrap();
+        assert_eq!(candidates.len(), 2);
     }
 
     #[test]
@@ -210,7 +226,7 @@ mod tests {
         assert_eq!(fsm.current(), tactic::ABORTED);
         assert!(fsm.is_terminal());
         assert!(fsm.abort().is_err());
-        assert!(fsm.state_done("reproduce").is_err());
+        assert!(fsm.state_done_check("reproduce").is_err());
     }
 
     #[test]
@@ -240,7 +256,7 @@ to   = "finish"
         assert!(!fsm.is_terminal());
         step(&mut fsm);
         assert!(fsm.is_terminal());
-        assert!(fsm.state_done("finish").is_err());
+        assert!(fsm.state_done_check("finish").is_err());
     }
 
     #[test]

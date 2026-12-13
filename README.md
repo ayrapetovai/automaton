@@ -49,8 +49,10 @@ safety check subagent — safe commands run automatically, suspicious ones are
 confirmed by the user with the subagent's descriptions. Stage 3 is
 implemented: TOML tactic loader with structural validation, FSM core
 (`state_done` transitions, built-in DONE/ABORTED terminals) and the session
-journal. The implementation plan and stage progress are tracked in
-[`PLAN.md`](PLAN.md).
+journal. Stage 4 is implemented: transition gates (command / llm / mcp) with
+verdict + deny routes, the 3-attempt safety net, escalation modes,
+`/gate override`, and lazy session compaction. The implementation plan and
+stage progress are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms
 

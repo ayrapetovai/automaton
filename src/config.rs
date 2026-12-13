@@ -21,6 +21,26 @@ pub struct Cli {
     /// Path to a tactic file (TOML) to activate at startup.
     #[arg(long)]
     pub tactic: Option<String>,
+
+    /// A tactic input value, `KEY=VALUE` (repeatable); referenced by gates
+    /// as `{inputs.KEY}` (the analyst fills inputs automatically from
+    /// stage 5).
+    #[arg(long = "input", value_name = "KEY=VALUE")]
+    pub input: Vec<String>,
+
+    /// Model context window in tokens (compaction threshold).
+    #[arg(long, env = "AUTOMATON_CONTEXT_WINDOW", default_value_t = 128_000)]
+    pub context_window: usize,
+
+    /// Model for the transition gate subagent (defaults to the main model;
+    /// DESIGN.md section 6: models are configured per role).
+    #[arg(long, env = "AUTOMATON_GATE_MODEL")]
+    pub gate_model: Option<String>,
+
+    /// Model for the summarization subagent (defaults to the main model;
+    /// DESIGN.md section 6: models are configured per role).
+    #[arg(long, env = "AUTOMATON_SUMMARY_MODEL")]
+    pub summary_model: Option<String>,
 }
 
 impl Cli {
@@ -37,7 +57,12 @@ pub struct Config {
     pub base_url: String,
     pub model: String,
     pub safety_model: String,
+    pub gate_model: String,
+    pub summary_model: String,
     pub tactic: Option<String>,
+    pub context_window: usize,
+    /// Tactic input values from `--input KEY=VALUE`.
+    pub inputs: std::collections::HashMap<String, String>,
     pub api_key: String,
 }
 
@@ -48,14 +73,36 @@ impl Config {
             .safety_model
             .clone()
             .unwrap_or_else(|| cli.model.clone());
+        let gate_model = cli.gate_model.clone().unwrap_or_else(|| cli.model.clone());
+        let summary_model = cli
+            .summary_model
+            .clone()
+            .unwrap_or_else(|| cli.model.clone());
+        let inputs = parse_inputs(&cli.input)?;
         Ok(Self {
             base_url: cli.base_url,
             model: cli.model,
             safety_model,
+            gate_model,
+            summary_model,
             tactic: cli.tactic,
+            context_window: cli.context_window,
+            inputs,
             api_key,
         })
     }
+}
+
+/// Parses the `--input KEY=VALUE` entries; the value may contain `=`.
+fn parse_inputs(entries: &[String]) -> Result<std::collections::HashMap<String, String>> {
+    let mut inputs = std::collections::HashMap::new();
+    for entry in entries {
+        let (key, value) = entry
+            .split_once('=')
+            .with_context(|| format!("--input expects KEY=VALUE, got `{entry}`"))?;
+        inputs.insert(key.to_string(), value.to_string());
+    }
+    Ok(inputs)
 }
 
 #[cfg(test)]
@@ -85,5 +132,28 @@ mod tests {
         assert_eq!(cli.base_url, "http://localhost:8080/v1");
         assert_eq!(cli.model, "test-model");
         assert_eq!(cli.safety_model.as_deref(), Some("safety-model"));
+    }
+
+    #[test]
+    fn input_flags_are_collected() {
+        let cli = Cli::try_parse_from([
+            "automaton",
+            "--input",
+            "repo_root=/tmp/repo",
+            "--input",
+            "url=http://x/y?a=b",
+        ])
+        .unwrap();
+        let inputs = parse_inputs(&cli.input).unwrap();
+        assert_eq!(inputs.get("repo_root").map(String::as_str), Some("/tmp/repo"));
+        // The value may contain `=`.
+        assert_eq!(inputs.get("url").map(String::as_str), Some("http://x/y?a=b"));
+    }
+
+    #[test]
+    fn malformed_input_is_rejected() {
+        let entries = vec!["no-equals-here".to_string()];
+        let error = parse_inputs(&entries).unwrap_err();
+        assert!(error.to_string().contains("KEY=VALUE"), "unexpected: {error:#}");
     }
 }

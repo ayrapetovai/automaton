@@ -1,5 +1,7 @@
+mod compaction;
 mod config;
 mod fsm;
+mod gate;
 mod journal;
 mod llm;
 mod session;

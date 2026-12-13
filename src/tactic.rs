@@ -80,7 +80,7 @@ impl State {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Transition {
     pub from: String,
     pub to: String,
@@ -90,9 +90,9 @@ pub struct Transition {
 }
 
 /// Schema-faithful mirror of the `[[transition.gate]]` entries; gate
-/// execution (name, cwd, timeout_sec, env, check) arrives in stage 4.
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
+/// execution (PLAN.md stage 4) reads name, cwd, timeout_sec, env, check,
+/// server, tool, required.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Gate {
     /// The harness executes the command itself; success = rc == 0.

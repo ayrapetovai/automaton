@@ -22,6 +22,26 @@ pub enum Event {
     StateEntered { state: String },
     Transition { from: String, to: String, report: String },
     ToolFile { operation: &'static str, path: String },
+    /// A gate denied a transition (GRILLING 3.4: verdicts, routes, reasons,
+    /// attempt numbers).
+    GateDenied {
+        from: String,
+        to: String,
+        gate: String,
+        attempt: u32,
+        route: &'static str,
+        reason: String,
+    },
+    /// The user's decision at an ask_user escalation.
+    UserDecision { gate: String, decision: &'static str },
+    /// A forced transition bypassing gates (only via a user command or an
+    /// ask_user force-permit; GRILLING 3.3).
+    Override { from: String, to: String },
+    ModeChanged { mode: &'static str },
+    /// Compaction ran; sizes are estimated tokens before/after.
+    Compacted { before: u64, after: u64 },
+    /// The session auto-paused (no_escalate limit exhausted).
+    Paused { reason: String },
     SessionEnd { reason: &'static str },
 }
 

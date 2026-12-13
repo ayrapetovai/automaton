@@ -128,12 +128,56 @@ Implementation notes:
   the journal, system prompt refreshed to the new state); error path verified
   (invalid tool-argument JSON → graceful tool result, no phantom transition).
 
-## Stage 4 — gates + compaction
+## Stage 4 — gates + compaction (DONE, 2026-12-13)
 
 Session compaction subsystem (lazy per decision 4); gate subagents on the
 checkpoint: `command` / `llm` / `mcp` gates, AND semantics; verdict + route
 (`allow` / `deny → retry_llm` / `deny → ask_user`), 3-attempt safety net,
 escalation modes, `/gate override`; clipping limits per decision 5.
+
+Implementation notes:
+
+- `src/gate.rs`: gate execution on `state_done` — command gates run by the
+  harness (cwd with `{inputs.*}` resolution, `timeout_sec` default 300, env,
+  rc == 0, output clipped to 16 KB); llm gates are subagent verdicts on the
+  checkpoint with the route guidelines baked into the prompt (GRILLING 3.1);
+  mcp gates cross-check the journal — required gates deny with a clear reason
+  and escalate (MCP arrives in stage 6), non-required pass. Several candidates:
+  the first whose gates all open wins; on denial the first denied pair carries
+  the attempt counter.
+- Routes: `resolve_route` applies the mode + the hard safety net (GRILLING
+  3.2–3.3): auto = gate's route, 4th denial always ask_user; force_escalate =
+  every denial to ask_user; no_escalate = retry_llm until the 4th denial,
+  then auto-pause (decision 1: journal `paused`, session waits for
+  `/gate override` or `/gate resume`). Attempt counters reset on real
+  progress (a command ran or a file was written between denials).
+- ask_user escalations are inline (like the command safety check): help /
+  permit forcibly / abort; the decision is journaled (`user_decision`).
+- User commands: `/gate mode auto|force_escalate|no_escalate`, `/gate
+  override` (only a user command forces a transition; every override is
+  journaled), `/gate resume`, `/compact` (manual compaction; requires the
+  session journal).
+- `--input KEY=VALUE` (repeatable) fills tactic inputs for `{inputs.*}`
+  references — the user side of inputs; the analyst fills them from stage 5.
+- `src/compaction.rs`: lazy port of the opencode algorithm (GRILLING step 2)
+  — ceiling = window − max(15%, 16k); keep tail ~15k tokens; the whole
+  history + instruction is sent as-is (prompt-cache friendly); fixed summary
+  template with one NUDGE; update mode when a checkpoint exists; the
+  checkpoint (`<conversation-checkpoint><summary>…</summary>
+  <recent-context>…</recent-context>…`) replaces the history. Triggers:
+  manual `/compact`, on a gate request (llm gates need the checkpoint), and
+  the auto ceiling before a main request; background precompute and the
+  overflow shrink cascade (85/70/50/35%) are deferred.
+- Compaction failures are never fatal: the gate falls back to the clipped
+  transcript tail (≈15k tokens, decision 5), the session continues.
+- Journal events added: gate_denied (verdict route, attempt number),
+  user_decision, override, mode_changed, compacted, paused.
+- Verified: 73 unit tests (route matrix, attempt counters, input resolution,
+  correction text, mcp gating, command gates, compaction thresholds/tail
+  split/template detection); end-to-end against a mock — command-gate denial
+  → correction → write_file → llm-gate denial (counter reset by progress);
+  ask_user → permit → transition; no_escalate: 4 denials → pause → `/gate
+  override`; lazy compaction incl. update mode (journal `compacted` events).
 
 ## Stage 5 — analyst + strategies + built-in tactic
 

@@ -2,10 +2,12 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail, Context};
-use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::compaction;
 use crate::config::Config;
 use crate::fsm::Fsm;
+use crate::gate::{self, GateDecision, GateState, LineReader, Mode};
 use crate::journal::{self, Event, Journal};
 use crate::llm::client::Client;
 use crate::llm::types::{Message, ToolCall, ToolDef};
@@ -14,12 +16,12 @@ use crate::subagent;
 use crate::tactic;
 use crate::tools;
 
-type LineReader = Lines<BufReader<tokio::io::Stdin>>;
-
-/// The runtime state of an active tactic: the FSM plus the session journal.
+/// The runtime state of an active tactic: the FSM, the session journal, and
+/// the gate runtime (mode, attempt counters, pause/override state).
 struct TacticRuntime {
     fsm: Fsm,
     journal: Journal,
+    gates: GateState,
 }
 
 /// Terminal dialogue loop: read user input, stream the assistant's answer,
@@ -45,13 +47,20 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
         if input.is_empty() {
             continue;
         }
-        match input {
-            "/quit" | "/exit" => break,
-            "/abort" => {
-                abort(&mut tactic_runtime, session);
-                continue;
-            }
-            _ => {}
+        if input == "/quit" || input == "/exit" {
+            break;
+        }
+        if input == "/abort" {
+            abort(&mut tactic_runtime, session);
+            continue;
+        }
+        if input == "/compact" {
+            manual_compact(client, config, session, &tactic_runtime).await;
+            continue;
+        }
+        if let Some(command) = input.strip_prefix("/gate") {
+            gate_command(command.trim(), session, &mut tactic_runtime);
+            continue;
         }
 
         session.push(Message::User {
@@ -61,6 +70,19 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
         // Agentic loop: the model may call tools until it produces a plain
         // answer.
         loop {
+            // Lazy compaction: the auto ceiling before a main request
+            // (GRILLING step 2.1; background precompute is deferred).
+            if let Some(runtime) = tactic_runtime.as_mut() {
+                compaction::maybe_auto(
+                    client,
+                    &config.summary_model,
+                    config.context_window,
+                    session,
+                    &runtime.journal,
+                )
+                .await;
+            }
+
             let tool_defs = tool_defs(&tactic_runtime);
             let reply = match client
                 .stream_chat(
@@ -98,15 +120,7 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
                     "[tool call] {}({})",
                     call.function.name, call.function.arguments
                 );
-                let result = dispatch_tool_call(
-                    client,
-                    config,
-                    session.messages(),
-                    &mut lines,
-                    call,
-                    &mut tactic_runtime,
-                )
-                .await;
+                let result = dispatch_tool_call(client, config, session, &mut lines, call, &mut tactic_runtime).await;
                 session.push(Message::Tool {
                     tool_call_id: call.id.clone(),
                     content: result,
@@ -114,6 +128,10 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
             }
             // A transition may have happened; refresh the tactic context.
             refresh_prompt(tactic_runtime.as_ref(), session);
+            // A paused session waits for the user (/gate override|resume).
+            if tactic_runtime.as_ref().is_some_and(|runtime| runtime.gates.paused) {
+                break;
+            }
         }
     }
 
@@ -135,7 +153,11 @@ fn activate_tactic(path: &Path, session: &mut Session) -> Result<TacticRuntime> 
         entry: entry.clone(),
     });
     journal.record(&Event::StateEntered { state: entry });
-    let runtime = TacticRuntime { fsm, journal };
+    let runtime = TacticRuntime {
+        fsm,
+        journal,
+        gates: GateState::default(),
+    };
     refresh_prompt(Some(&runtime), session);
     Ok(runtime)
 }
@@ -175,16 +197,97 @@ fn abort(tactic: &mut Option<TacticRuntime>, session: &mut Session) {
     }
 }
 
+/// The manual compaction trigger (`/compact`, GRILLING step 2.1).
+async fn manual_compact(client: &Client, config: &Config, session: &mut Session, tactic: &Option<TacticRuntime>) {
+    let Some(runtime) = tactic.as_ref() else {
+        eprintln!("compaction requires an active session journal; start automaton with --tactic");
+        return;
+    };
+    if let Err(error) =
+        compaction::compact(client, &config.summary_model, session, &runtime.journal).await
+    {
+        eprintln!("compaction failed: {error:#}");
+    }
+}
+
+/// `/gate ...` user commands (GRILLING 3.3): mode switching, the forced
+/// override, and resuming a paused session.
+fn gate_command(command: &str, session: &mut Session, tactic: &mut Option<TacticRuntime>) {
+    let Some(runtime) = tactic.as_mut() else {
+        eprintln!("no tactic is loaded");
+        return;
+    };
+    match command {
+        "" => println!(
+            "usage: /gate mode auto|force_escalate|no_escalate | /gate override | /gate resume"
+        ),
+        command if command.starts_with("mode ") => {
+            let name = command["mode ".len()..].trim();
+            match Mode::parse(name) {
+                Some(mode) => {
+                    runtime.gates.mode = mode;
+                    runtime.journal.record(&Event::ModeChanged { mode: mode.as_str() });
+                    println!("escalation mode: {}", mode.as_str());
+                }
+                None => eprintln!(
+                    "unknown mode `{name}`; expected auto | force_escalate | no_escalate"
+                ),
+            }
+        }
+        "override" => match runtime.gates.pending.take() {
+            Some((from, to)) => {
+                // Only a user command forces a transition (GRILLING 3.3);
+                // every override is written to the journal.
+                if runtime.fsm.current() != from {
+                    eprintln!(
+                        "the pending transition `{from}` → `{to}` is stale (current state: {})",
+                        runtime.fsm.current()
+                    );
+                    runtime.gates.pending = Some((from, to));
+                    return;
+                }
+                match runtime.fsm.apply(&to) {
+                    Ok(applied) => {
+                        runtime.journal.record(&Event::Override {
+                            from: applied.from.clone(),
+                            to: applied.to.clone(),
+                        });
+                        runtime.journal.record(&Event::StateEntered {
+                            state: applied.to.clone(),
+                        });
+                        runtime.gates.paused = false;
+                        runtime.gates.attempts.reset();
+                        refresh_prompt(Some(&*runtime), session);
+                        println!("override: {} → {}", applied.from, applied.to);
+                    }
+                    Err(error) => eprintln!("error: {error:#}"),
+                }
+            }
+            None => eprintln!("no pending transition to override"),
+        },
+        "resume" => {
+            if !runtime.gates.paused {
+                eprintln!("the session is not paused");
+                return;
+            }
+            runtime.gates.paused = false;
+            runtime.gates.attempts.reset();
+            println!("resumed; the model may retry the transition");
+        }
+        other => eprintln!("unknown gate command `{other}`"),
+    }
+}
+
 /// Executes one tool call and returns the tool-result content.
 async fn dispatch_tool_call(
     client: &Client,
     config: &Config,
-    history: &[Message],
+    session: &mut Session,
     lines: &mut LineReader,
     call: &ToolCall,
     tactic: &mut Option<TacticRuntime>,
 ) -> String {
-    match dispatch_tool(client, config, history, lines, call, tactic).await {
+    match dispatch_tool(client, config, session, lines, call, tactic).await {
         Ok(result) => result,
         Err(error) => format!("error: {error:#}"),
     }
@@ -193,7 +296,7 @@ async fn dispatch_tool_call(
 async fn dispatch_tool(
     client: &Client,
     config: &Config,
-    history: &[Message],
+    session: &mut Session,
     lines: &mut LineReader,
     call: &ToolCall,
     tactic: &mut Option<TacticRuntime>,
@@ -212,19 +315,86 @@ async fn dispatch_tool(
             let content = tools::arg_str(&args, "content")?;
             let result = tools::write_file(path, content)?;
             record_file_event(tactic, "write", path);
+            note_progress(tactic);
             Ok(result)
         }
         "run_command" => {
             let command = tools::arg_str(&args, "command")?;
-            run_command_with_safety_check(client, config, history, lines, command).await
+            let result = run_command_with_safety_check(
+                client,
+                config,
+                session.messages(),
+                lines,
+                command,
+            )
+            .await?;
+            note_progress(tactic);
+            Ok(result)
         }
-        "state_done" => {
-            let runtime = tactic
-                .as_mut()
-                .ok_or_else(|| anyhow!("no tactic is loaded"))?;
-            let state_id = tools::arg_str(&args, "state_id")?;
-            let report = tools::arg_str(&args, "report")?;
-            let applied = runtime.fsm.state_done(state_id)?;
+        "state_done" => state_done(client, config, session, lines, args, tactic).await,
+        other => bail!("unknown tool {other:?}"),
+    }
+}
+
+/// The `state_done` flow: validate, lazily compact when a gate needs the
+/// checkpoint, evaluate the gates, apply the decision.
+async fn state_done(
+    client: &Client,
+    config: &Config,
+    session: &mut Session,
+    lines: &mut LineReader,
+    args: serde_json::Value,
+    tactic: &mut Option<TacticRuntime>,
+) -> Result<String> {
+    let runtime = tactic.as_mut().ok_or_else(|| anyhow!("no tactic is loaded"))?;
+    if runtime.gates.paused {
+        bail!(
+            "the session is paused after gate exhaustion; use /gate override to \
+             force the transition or /gate resume to let the model retry"
+        );
+    }
+    let state_id = tools::arg_str(&args, "state_id")?;
+    let report = tools::arg_str(&args, "report")?;
+    let candidates = runtime
+        .fsm
+        .state_done_check(state_id)
+        .map_err(anyhow::Error::msg)?;
+
+    // Lazy compaction on a gate request (PLAN.md decision 4): the llm gates
+    // receive the checkpoint; on failure the gate falls back to the clipped
+    // transcript tail.
+    let needs_checkpoint = candidates.iter().any(|candidate| {
+        candidate
+            .gate
+            .iter()
+            .any(|gate| matches!(gate, crate::tactic::Gate::Llm { .. }))
+    });
+    if needs_checkpoint {
+        compaction::maybe_auto(
+            client,
+            &config.summary_model,
+            config.context_window,
+            session,
+            &runtime.journal,
+        )
+        .await;
+    }
+
+    let decision = gate::evaluate(
+        client,
+        config,
+        session.messages(),
+        lines,
+        &mut runtime.fsm,
+        &runtime.journal,
+        &mut runtime.gates,
+        &candidates,
+    )
+    .await?;
+
+    match decision {
+        GateDecision::Allow(to) => {
+            let applied = runtime.fsm.apply(&to)?;
             runtime.journal.record(&Event::Transition {
                 from: applied.from.clone(),
                 to: applied.to.clone(),
@@ -239,7 +409,8 @@ async fn dispatch_tool(
                 applied.from, applied.to
             ))
         }
-        other => bail!("unknown tool {other:?}"),
+        GateDecision::RetryLlm(correction) => Ok(correction),
+        GateDecision::Paused(reason) => Err(anyhow!(reason)),
     }
 }
 
@@ -249,6 +420,14 @@ fn record_file_event(tactic: &Option<TacticRuntime>, operation: &'static str, pa
             operation,
             path: path.to_string(),
         });
+    }
+}
+
+/// Real progress resets the denied-attempt counters (GRILLING 3.2: the
+/// counter resets if the work actually progressed).
+fn note_progress(tactic: &mut Option<TacticRuntime>) {
+    if let Some(runtime) = tactic.as_mut() {
+        runtime.gates.attempts.reset();
     }
 }
 
@@ -281,15 +460,10 @@ async fn run_command_with_safety_check(
         }
         println!("    command: {command}");
 
-        print!("    run it? [y/N] ");
-        let _ = std::io::stdout().flush();
         // EOF at the prompt yields an empty answer — a refusal.
-        let answer = lines
-            .next_line()
+        let answer = gate::prompt_user(lines, "    run it? [y/N]")
             .await
             .context("failed to read the user's answer")?
-            .unwrap_or_default()
-            .trim()
             .to_lowercase();
         if !matches!(answer.as_str(), "y" | "yes") {
             return Ok(

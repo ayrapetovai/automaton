@@ -177,19 +177,19 @@ pub async fn run_command_with_timeout(command: &str, timeout: Duration) -> Resul
 }
 
 #[cfg(windows)]
-fn command_shell() -> (&'static str, &'static str) {
+pub(crate) fn command_shell() -> (&'static str, &'static str) {
     ("cmd", "/C")
 }
 
 #[cfg(not(windows))]
-fn command_shell() -> (&'static str, &'static str) {
+pub(crate) fn command_shell() -> (&'static str, &'static str) {
     ("sh", "-c")
 }
 
 /// Keeps at most `max_bytes` of `text`, head + tail around a marker. The
 /// cut points may fall inside a UTF-8 sequence; `from_utf8_lossy` replaces
 /// the damaged bytes.
-fn clip(text: &str, max_bytes: usize) -> String {
+pub(crate) fn clip(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
