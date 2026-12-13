@@ -262,10 +262,14 @@ Implementation notes:
   safety check subagent still gates the command first.
 - `ToolFunction` name/description widened to owned `String` (MCP tool names
   and descriptions are dynamic).
-- Verified: 111 unit tests (mcp config loading/collision precedence,
+- Verified: 114 unit tests (mcp config loading/collision precedence,
   tool-name sanitization, tools/list parsing, the -32601 reply to
   server-initiated requests, journal cross-check, gate behavior, sudo
-  detection, install validation incl. the file-name safety check); e2e
-  against a mock LLM and mock MCP servers — happy path (mcp call → gate
+  detection, install validation incl. the file-name safety check, plus
+  sh-mock-server tests for pagination, collision dedup, and resolve/call);
+  e2e against a mock LLM and mock MCP servers — happy path (mcp call → gate
   opens → transition), deny → help → recover, install (valid + invalid),
   broken-server resilience, journaled transport failure.
+- Mutation testing: 42/42 mutations killed (the stage-6 round extended the
+  harness from 22 to 42; one finding fixed — the escape-id install test is
+  now hermetic under mutation, GRILLING 6.8).
