@@ -73,12 +73,32 @@ result kept the protocol valid (request #1 carried system + user +
 assistant-tool-call + tool-result), `/quit` exits cleanly, connection
 errors are reported without killing the loop.
 
-## Stage 2 — tools
+## Stage 2 — tools (DONE, 2026-12-13)
 
 LLM tools: read file, write file, run command; command safety check subagent
 (MVP item 3: safe commands run automatically, suspicious ones are escalated to
 the user with the subagent's per-subcommand descriptions). Stub tool results
 from Stage 1 are replaced by real execution.
+
+Implementation notes:
+
+- Tools (`src/tools.rs`): `read_file`, `write_file`, `run_command`, sent via
+  the API `tools` parameter; output clipped to 32 KB head+tail (tool-output
+  analogue of decision 5); commands run through `sh -c` / `cmd /C` with
+  stdin detached and a 300 s timeout (consistent with the command gate
+  default, TACTIC_FORMAT.md).
+- Command safety check (`src/subagent.rs`): the unified subagent mechanism
+  (DESIGN.md §6) — session copy + task + mandatory JSON format
+  (`suspicious`, `reason`, `description`, `subcommands[]`); on a format
+  mismatch one NUDGE, then an error (the command is NOT executed).
+  Criteria baked into the prompt per decision 6.
+- Per-role model: `--safety-model` / `AUTOMATON_SAFETY_MODEL`, defaults to
+  the main model; `Client` takes the model per call.
+- Safety check failure or user refusal are returned to the model as tool
+  results, so the conversation can continue.
+- Verified: 25 unit tests; end-to-end against a mock server — safe
+  auto-run, suspicious + approval (including the NUDGE round-trip and fenced
+  JSON), suspicious + refusal, per-role models, tool results in history.
 
 ## Stage 3 — FSM core + TOML tactic loader
 

@@ -1,10 +1,12 @@
 use crate::llm::types::Message;
 
-/// Minimal system prompt for stage 1; expanded in later stages (FSM and
-/// tactic context, tool descriptions).
+/// Minimal system prompt for stage 2; expanded in later stages (FSM and
+/// tactic context).
 const SYSTEM_PROMPT: &str = "\
 You are automaton, a text-interface harness that helps write code with an LLM.
-Be concise and precise. Describe your actions step by step.";
+You have tools to read files, write files, and run shell commands; commands
+are checked for safety before they run. Be concise and precise, make minimal
+targeted changes, and describe your actions step by step.";
 
 /// Dialogue history of one session (in memory for now; the session journal
 /// arrives in stage 3).

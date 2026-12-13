@@ -2,27 +2,47 @@ use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 
 use super::types::{
-    ApiError, ChatChunk, ChatRequest, FunctionCall, Message, ToolCall, ToolCallDelta,
+    ApiError, ChatChunk, ChatCompletion, ChatRequest, FunctionCall, Message, ToolCall,
+    ToolCallDelta, ToolDef,
 };
 
-/// Client for an OpenAI-compatible chat completions API.
+/// Client for an OpenAI-compatible chat completions API. The model is
+/// passed per call: automaton configures models separately per role
+/// (DESIGN.md section 6).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
-    model: String,
     api_key: String,
 }
 
 impl Client {
-    pub fn new(base_url: String, model: String, api_key: String) -> Result<Self> {
+    pub fn new(base_url: String, api_key: String) -> Result<Self> {
         let http = reqwest::Client::builder()
             .build()
             .context("failed to build the HTTP client")?;
         Ok(Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
-            model,
             api_key,
+        })
+    }
+
+    /// Sends a non-streaming chat completion request (used by subagents).
+    pub async fn chat(&self, model: &str, messages: &[Message]) -> Result<Message> {
+        let request = build_request(model, messages, None, false);
+        let response = self.send(&request).await?;
+        let completion: ChatCompletion = response
+            .json()
+            .await
+            .context("failed to parse the API response")?;
+        let choice = completion
+            .choices
+            .into_iter()
+            .next()
+            .context("the API returned no choices")?;
+        Ok(Message::Assistant {
+            content: choice.message.content,
+            tool_calls: choice.message.tool_calls,
         })
     }
 
@@ -31,32 +51,13 @@ impl Client {
     /// message (content + tool calls).
     pub async fn stream_chat(
         &self,
+        model: &str,
         messages: &[Message],
+        tools: Option<&[ToolDef]>,
         mut on_text: impl FnMut(&str),
     ) -> Result<Message> {
-        let url = format!("{}/chat/completions", self.base_url);
-        let request = ChatRequest {
-            model: self.model.clone(),
-            messages: messages.to_vec(),
-            stream: true,
-        };
-        let response = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(&request)
-            .send()
-            .await
-            .with_context(|| format!("failed to reach {url}"))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            let message = serde_json::from_str::<ApiError>(&body)
-                .map(|error| error.error.message)
-                .unwrap_or_else(|_| body);
-            bail!("API error {status}: {message}");
-        }
+        let request = build_request(model, messages, tools, true);
+        let response = self.send(&request).await?;
 
         let mut accumulator = Accumulator::new();
         let mut stream = response.bytes_stream();
@@ -88,6 +89,43 @@ impl Client {
         }
 
         Ok(accumulator.into_message())
+    }
+
+    async fn send(&self, request: &ChatRequest) -> Result<reqwest::Response> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.api_key)
+            .json(request)
+            .send()
+            .await
+            .with_context(|| format!("failed to reach {url}"))?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            let message = serde_json::from_str::<ApiError>(&body)
+                .map(|error| error.error.message)
+                .unwrap_or_else(|_| body);
+            bail!("API error {status}: {message}");
+        }
+
+        Ok(response)
+    }
+}
+
+fn build_request(
+    model: &str,
+    messages: &[Message],
+    tools: Option<&[ToolDef]>,
+    stream: bool,
+) -> ChatRequest {
+    ChatRequest {
+        model: model.to_string(),
+        messages: messages.to_vec(),
+        tools: tools.map(<[ToolDef]>::to_vec),
+        stream,
     }
 }
 

@@ -43,9 +43,11 @@ Stage 0 (design) is complete: all decisions are recorded in
 [`docs/MAIN.md`](docs/MAIN.md).
 
 Stage 1 (harness skeleton) is implemented: CLI dialogue loop with streaming
-and an OpenAI-compatible client (chat completions + tool calls). The
-implementation plan and stage progress are tracked in
-[`PLAN.md`](PLAN.md).
+and an OpenAI-compatible client (chat completions + tool calls). Stage 2 is
+implemented: LLM tools (read file, write file, run command) with the command
+safety check subagent — safe commands run automatically, suspicious ones are
+confirmed by the user with the subagent's descriptions. The implementation
+plan and stage progress are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms
 

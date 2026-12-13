@@ -44,7 +44,43 @@ pub struct FunctionCall {
 pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<ToolDef>>,
     pub stream: bool,
+}
+
+/// A tool definition sent to the API via the `tools` parameter.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolDef {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub function: ToolFunction,
+}
+
+/// The function behind a tool definition.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolFunction {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// JSON Schema of the function arguments.
+    pub parameters: serde_json::Value,
+}
+
+/// Full (non-streaming) chat completion response.
+#[derive(Debug, Deserialize)]
+pub struct ChatCompletion {
+    pub choices: Vec<CompletionChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompletionChoice {
+    pub message: CompletionMessage,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompletionMessage {
+    pub content: Option<String>,
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
 /// Error payload returned by the API on a failed request.
@@ -67,9 +103,6 @@ pub struct ChatChunk {
 #[derive(Debug, Deserialize)]
 pub struct ChunkChoice {
     pub delta: Delta,
-    /// Not used yet (stage 1); kept to mirror the API shape.
-    #[allow(dead_code)]
-    pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
