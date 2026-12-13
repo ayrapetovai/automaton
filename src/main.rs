@@ -7,6 +7,7 @@ mod gate;
 mod install;
 mod journal;
 mod llm;
+mod markdown;
 mod mcp;
 mod session;
 mod strategy;

@@ -273,3 +273,67 @@ Implementation notes:
 - Mutation testing: 42/42 mutations killed (the stage-6 round extended the
   harness from 22 to 42; one finding fixed — the escape-id install test is
   now hermetic under mutation, GRILLING 6.8).
+
+## Stage 7 — streaming markdown rendering (DONE, 2026-12-13)
+
+The assistant dialogue gets a live markdown renderer (GRILLING 7.1–7.5,
+user-accepted): incremental streaming rendering with pulldown-cmark —
+append-only stable prefix, cursor-managed redraw of the open tail; TTY-gated
+with `--no-markdown` and `NO_COLOR` fallbacks; code highlighting and GFM
+tables deferred.
+
+Scope:
+
+- `src/markdown.rs`: the renderer — a pure `render(text, width, styled)`
+  core (events → ANSI string, unit-testable) plus the streaming driver
+  (feed/finish, tail-redraw emission); a terminal simulator in the tests
+  replays the emitted writes and asserts the visible result.
+- `ui.rs`: the main loop's assistant text goes through the renderer instead
+  of raw `print!`; everything else (tool lines, gate denials, prompts)
+  stays plain.
+- `config.rs`: `--no-markdown` flag.
+
+Implementation notes:
+
+- `src/markdown.rs`: a `Renderer` event state machine (pulldown-cmark
+  `into_offset_iter`) emits styled segments; `wrap_segs`/`scan_tokens`/
+  `hard_chunks` do word-wrap + hard-split so no emitted line exceeds the
+  width (the cursor accounting for the tail redraw stays correct). Styled
+  scope per GRILLING 7.2: headings bold+cyan, strong bold, emphasis italic,
+  inline code reverse video, links underlined, images dim, blockquotes dim
+  with a `│ ` bar, rules dim, ordered lists keep their start numbers; soft
+  breaks are preserved as line breaks. Inline-HTML events are dropped (text
+  between tags kept); fenced code blocks render plain (syntect deferred);
+  GFM tables render as plain text (pulldown-cmark core limitation).
+- `Stream` (feed/finish) implements the **line-diff** redraw protocol (GRILLING
+  7.1 implementation note): re-render the whole message, keep the unchanged
+  prefix on screen, and from the first changed row onward move up
+  (`ESC[{n}A`) + clear to end of screen (`ESC[J`) + rewrite the tail. This
+  handles `tail_start` moving forward, setext promotion, and a shrinking tail.
+- `ui.rs`: `md_active` per `stream_chat` call — a `Stream` is created with the
+  terminal width, the streaming closure feeds each delta and prints the diff
+  buffer, and `finish()` runs after the stream; the trailing `println!()` is
+  skipped when the renderer is active.
+- Gating (GRILLING 7.4): rendering fires only when stdout is a terminal;
+  `--no-markdown` and `NO_COLOR` fall back to plain text. Piped output stays
+  byte-identical plain (the e2e suite asserts on stdout, so it never hits the
+  renderer).
+- Verified: 139 unit tests (styling scope, wrapping/hard-split, the
+  stable-prefix + tail-redraw protocol via the VTerm simulator — char-by-char
+  streaming equals a one-shot render, styled and plain — plus the plain
+  fallbacks and the reverse-video-space artifact fix); e2e re-run all green
+  (piped stdout → plain path byte-identical); a pty smoke test drives the real
+  binary under a pseudo-terminal and confirms the renderer is active on a TTY
+  (heading accent, bold, reverse video, underline, list bullet) and that both
+  `NO_COLOR` and `--no-markdown` fall back to plain.
+- Mutation testing: 51/51 mutations killed (the stage-7 round extended the
+  harness from 42 to 51; one survivor — code blocks styling the plain path —
+  was closed by a new "unstyled text stays escape-free when styled" test).
+
+Acceptance criteria:
+
+- `cargo build`/`cargo test` clean; unit tests cover the styling scope
+  (7.2), soft-break preservation + wrapping (7.3), the stable-prefix/
+  tail-redraw protocol (the simulator asserts the prefix is never
+  corrupted), and the plain fallbacks (7.4).
+- Existing e2e unchanged and green (piped stdout → plain path).

@@ -13,6 +13,7 @@ use crate::gate::{self, GateDecision, GateState, LineReader, Mode};
 use crate::journal::{self, Event, Journal};
 use crate::llm::client::Client;
 use crate::llm::types::{Message, ToolCall, ToolDef};
+use crate::markdown;
 use crate::mcp;
 use crate::session::{self, Session};
 use crate::subagent;
@@ -120,14 +121,33 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
             }
 
             let tool_defs = tool_defs(&tactic_runtime, &mcp);
+            // Streaming markdown renderer (GRILLING 7.1–7.4): active only when
+            // stdout is a terminal, `NO_COLOR` is unset and `--no-markdown` was
+            // not passed; otherwise the raw delta path (byte-identical plain
+            // output, so piped runs and the e2e suite are unaffected).
+            let md_active = markdown::active(config.no_markdown);
+            let mut md_stream = if md_active {
+                Some(markdown::Stream::new(markdown::terminal_width(), true))
+            } else {
+                None
+            };
             let reply = match client
                 .stream_chat(
                     &config.model,
                     session.messages(),
                     Some(&tool_defs),
                     |text| {
-                        print!("{text}");
-                        let _ = std::io::stdout().flush();
+                        if let Some(stream) = md_stream.as_mut() {
+                            let mut buf = String::new();
+                            stream.feed(text, &mut buf);
+                            if !buf.is_empty() {
+                                print!("{buf}");
+                                let _ = std::io::stdout().flush();
+                            }
+                        } else {
+                            print!("{text}");
+                            let _ = std::io::stdout().flush();
+                        }
                     },
                 )
                 .await
@@ -138,6 +158,9 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
                     break;
                 }
             };
+            if let Some(stream) = md_stream.as_mut() {
+                stream.finish();
+            }
 
             let tool_calls = match &reply {
                 Message::Assistant { tool_calls, .. } => tool_calls.clone().unwrap_or_default(),
@@ -146,11 +169,17 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
             session.push(reply);
 
             if tool_calls.is_empty() {
-                println!();
+                // The renderer already ends its last line with a newline; the
+                // raw path needs the explicit one to terminate the text.
+                if !md_active {
+                    println!();
+                }
                 break;
             }
 
-            println!();
+            if !md_active {
+                println!();
+            }
             for call in &tool_calls {
                 println!(
                     "[tool call] {}({})",

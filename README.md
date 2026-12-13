@@ -57,7 +57,10 @@ strategy manifests, the built-in `fix_bug` tactic, and the user tactics
 directory. Stage 6 is implemented: the MCP client (stdio servers from
 `mcp.toml`) with mandatory MCP gates cross-checked against the session
 journal, sudo commands on Linux/macOS (sudo itself prompts for the password),
-and `automaton install` for tactics from a URL or file. The implementation
+and `automaton install` for tactics from a URL or file. Stage 7 is implemented:
+the assistant dialogue gets a live markdown renderer — incremental streaming
+rendering with pulldown-cmark and ANSI styling on a terminal, with plain-text
+fallbacks for piped output, `--no-markdown`, and `NO_COLOR`. The implementation
 plan and stage progress are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms

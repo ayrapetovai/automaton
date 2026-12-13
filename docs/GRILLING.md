@@ -473,3 +473,64 @@ commit; fixes applied:
   `initialize` and dies if the client does not reply (strict regression
   check for the -32601 handling); scenario E covers the journaled transport
   failure (a server that exits after `tools/list`).
+
+## Stage 7 implementation — CLOSED (2026-12-13)
+
+Streaming markdown rendering for the assistant dialogue (the user's report:
+"the output of automaton lacks markdown renderer"). Three options were
+weighed — render-on-completion via termimad, an incremental streaming
+renderer, and a full TUI — and the user accepted the incremental renderer.
+
+### 7.1 Architecture — DECISION ACCEPTED (2026-12-13, user)
+
+An incremental streaming renderer (`src/markdown.rs`): **pulldown-cmark**
+(pull parser; events carry byte ranges via `into_offset_iter`) drives a small
+ANSI renderer. Everything before the start of the **last block-level event**
+is a stable prefix — emitted once, append-only (scroll-safe); the unstable
+tail (the currently open block: paragraph being extended, fence not yet
+closed, list still growing) is re-rendered on every delta and redrawn with
+cursor-up + clear-to-end-of-screen. The stable-prefix rule is sound because
+any retroactive change (setext promotion, lazy continuation, fence closure)
+either moves the last block start earlier or lives inside the tail.
+
+Implementation note (2026-12-13): the shipped protocol is a **line-diff**
+between consecutive renders rather than the block-boundary scheme sketched
+above. Each delta re-renders the whole (small) message, then diffs the new
+lines against the lines currently on screen: the unchanged prefix stays put,
+and from the first differing row onward the cursor moves up
+(`ESC[{n}A`), clears to end of screen (`ESC[J`), and the new tail is rewritten.
+This is strictly more robust than the block-boundary rule — it also handles
+`tail_start` moving *forward* (e.g. `a` → `a\n\nb`), setext promotion, and a
+tail that *shrinks* (stale rows are erased, no scroll-back spam) — and it keeps
+the stable-prefix guarantee intact (the prefix is never rewritten). The
+decision above stands; only the redraw mechanism is refined here.
+
+### 7.2 Styling scope — DECISION ACCEPTED
+
+Headings bold + accent, emphasis bold/italic, inline code, links underlined,
+lists with bullets + indent, blockquotes dimmed, rules dimmed. **Code blocks
+render plain — syntax highlighting is deferred** (syntect is a heavy
+dependency; revisit if it proves needed). **GFM tables are deferred**
+(pulldown-cmark core limitation) — they render as plain text for now.
+
+### 7.3 Line handling — DECISION ACCEPTED
+
+Soft breaks are preserved as line breaks (the model's line structure is
+kept — no paragraph reflow); long lines are word-wrapped at the terminal
+width. Invariant: **no emitted line ever exceeds the width**, so the
+cursor/line counting for the tail redraw stays correct even with wrapped
+content.
+
+### 7.4 Gating — DECISION ACCEPTED
+
+Rendering is active only when stdout is a terminal (piped output and files
+stay plain — the e2e suite and `automaton > log.txt` are unaffected);
+`--no-markdown` opts out per session; `NO_COLOR` in the environment falls
+back to plain text.
+
+### 7.5 Full TUI — REJECTED (for now)
+
+A ratatui/termimad full-screen interface would rework the line-based
+dialogue loop and the inline prompts (safety check, escalation, analyst
+confirmation) and conflicts with the "text interface" positioning
+(DESIGN.md §1). Revisit only if a scrolling interface is ever wanted.

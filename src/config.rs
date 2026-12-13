@@ -54,6 +54,12 @@ pub struct Cli {
     /// tactic catalog for the analyst.
     #[arg(long, env = "AUTOMATON_STRATEGY")]
     pub strategy: Option<String>,
+
+    /// Render the assistant's output as plain text (no streaming markdown
+    /// renderer; GRILLING 7.4). Rendering is otherwise active only on a
+    /// terminal without `NO_COLOR`.
+    #[arg(long)]
+    pub no_markdown: bool,
 }
 
 impl Cli {
@@ -90,6 +96,8 @@ pub struct Config {
     /// Tactic input values from `--input KEY=VALUE`.
     pub inputs: std::collections::HashMap<String, String>,
     pub api_key: String,
+    /// Plain-text output opt-out (GRILLING 7.4).
+    pub no_markdown: bool,
 }
 
 impl Config {
@@ -121,6 +129,7 @@ impl Config {
             context_window: cli.context_window,
             inputs,
             api_key,
+            no_markdown: cli.no_markdown,
         })
     }
 }
@@ -194,5 +203,13 @@ mod tests {
         let entries = vec!["no-equals-here".to_string()];
         let error = parse_inputs(&entries).unwrap_err();
         assert!(error.to_string().contains("KEY=VALUE"), "unexpected: {error:#}");
+    }
+
+    #[test]
+    fn no_markdown_flag_is_parsed() {
+        let cli = Cli::try_parse_from(["automaton", "--no-markdown"]).unwrap();
+        assert!(cli.no_markdown);
+        let cli = Cli::try_parse_from(["automaton"]).unwrap();
+        assert!(!cli.no_markdown);
     }
 }
