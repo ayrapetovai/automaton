@@ -287,8 +287,10 @@ mod tests {
         assert_eq!(cli.base_url, None);
         assert_eq!(cli.model, None);
         assert_eq!(cli.safety_model, None);
-        assert_eq!(resolve_llm(&cli, None).0, DEFAULT_BASE_URL);
-        assert_eq!(resolve_llm(&cli, None).1, DEFAULT_MODEL);
+        // Asserted against the literals, not the constants — a mutated
+        // constant must not pass tautologically.
+        assert_eq!(resolve_llm(&cli, None).0, "https://api.openai.com/v1");
+        assert_eq!(resolve_llm(&cli, None).1, "gpt-4o");
     }
 
     #[test]

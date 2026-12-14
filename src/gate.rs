@@ -990,6 +990,29 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn command_gate_clips_its_output() {
+        let inputs = HashMap::new();
+        // ~111 KB of output: over the 16 KB gate limit, so the denial must
+        // carry the clip marker and stay bounded.
+        match command_gate(&inputs, "big", "seq 1 20000; exit 3", None, None, None).await {
+            GateOutcome::Deny(detail) => {
+                let output = detail.output.unwrap();
+                assert!(
+                    output.contains("[clipped:"),
+                    "the gate output must carry the clip marker"
+                );
+                assert!(
+                    output.len() < 17_000,
+                    "clipped output must stay near the 16 KB limit, got {} bytes",
+                    output.len()
+                );
+            }
+            _ => panic!("a failing command must close the gate"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn command_gate_honors_cwd_inputs() {
         let mut inputs = HashMap::new();
         inputs.insert("dir".to_string(), "/tmp".to_string());

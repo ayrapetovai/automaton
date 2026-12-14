@@ -103,6 +103,12 @@ optional_tactics = ["redis_optimization"]
     }
 
     #[test]
+    fn empty_title_is_rejected() {
+        let error = parse("[strategy]\nid = \"s\"\ntitle = \"\"\n").unwrap_err();
+        assert!(error.to_string().contains("title is empty"));
+    }
+
+    #[test]
     fn missing_file_is_an_error() {
         let error = load(Path::new("/nonexistent/automaton-strategy")).unwrap_err();
         assert!(error.to_string().contains("strategy manifest"));

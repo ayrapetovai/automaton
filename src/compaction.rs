@@ -372,6 +372,24 @@ mod tests {
     }
 
     #[test]
+    fn split_tail_moves_past_a_tool_result_at_the_boundary() {
+        // The budget is exhausted right before a tool result, so the split
+        // boundary lands ON the tool result: the guard must move past it —
+        // the tail never starts with an orphaned tool result. (The test
+        // above never reaches the boundary; this one does.)
+        let messages = vec![
+            user(&"x".repeat(60_000)),
+            Message::Tool {
+                tool_call_id: "1".to_string(),
+                content: "ok".to_string(),
+            },
+        ];
+        let tail = split_tail(&messages);
+        assert!(tail.is_empty());
+        assert!(!matches!(tail.first(), Some(Message::Tool { .. })));
+    }
+
+    #[test]
     fn template_detection() {
         assert!(follows_template(
             "## Objective\nx\n## Work State\n### Completed\ny"
