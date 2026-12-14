@@ -513,3 +513,49 @@ Acceptance criteria:
 - pty smoke test: highlighted code and a box table on a TTY; `NO_COLOR` and
   `--no-markdown` fall back to plain.
 - Mutation-testing round per stage (the harness extended as in stages 6–7).
+## Post-stage — config file (DONE, 2026-12-14)
+
+A config file for the LLM connection settings:
+`<config>/automaton/config.toml` (the `dirs` crate — `XDG_CONFIG_HOME`,
+fallback `~/.config` on Linux; the platform config dir elsewhere — the
+same directory as the user tactics and the user-level `mcp.toml`).
+
+Decisions (user-accepted 2026-12-14):
+
+1. Format: an `[llm]` section with exactly three parameters — `base_url`,
+   `model`, `api_key_env` (the NAME of the env var the API key is read
+   from, not the key itself). Room left for per-role models /
+   `context_window` later; only these three are supported now.
+2. Priority: CLI arguments > environment variables > config file >
+   built-in defaults. `base_url`/`model` CLI fields became `Option` (the
+   clap `default_value` baked in indistinguishable from "unset"); clap
+   still applies the env vars; resolution layer: flag > env > file >
+   default.
+3. API key chain: `AUTOMATON_API_KEY` > the variable named by
+   `api_key_env` > `OPENAI_API_KEY`. A named variable that is not set is
+   a hard error naming it — no silent fall-through (could send the wrong
+   key to the wrong endpoint).
+4. Malformed `config.toml` → fail fast at startup with a clear error (the
+   user wrote it on purpose); a missing file is fine; unknown keys are
+   ignored (forward compatibility); empty values are rejected.
+5. No `--api-key-env` CLI flag — the key NAME is stable project setup,
+   config-only.
+
+Implementation notes:
+
+- `src/config.rs`: `ConfigFile`/`LlmConfig` serde structs;
+  `load_config_file()` / `load_config_file_from(path)` (path injectable —
+  no `XDG_CONFIG_HOME` mutation in tests); pure `resolve_llm` and
+  `pick_api_key` cores so the priority matrix and the key chain are
+  unit-testable without touching the filesystem or the environment;
+  `Config::from_cli` wires them together (the old standalone `api_key()`
+  method folded in).
+- Verified: 185 unit tests (13 new: parsing/partial/empty file, unknown
+  keys ignored, malformed → error, empty values rejected, resolution
+  priority both directions, all five API-key branches); the two existing
+  default/flag tests updated for the `Option` change; clippy unchanged
+  (13 pre-existing warnings). Real-binary checks: named key var unset →
+  fail fast naming it; `AUTOMATON_BASE_URL` beats the config URL; the
+  config URL fills the gap (observed in the request error URL); malformed
+  file → startup error; no file → built-in default (reached the real
+  OpenAI endpoint with the fake key → 401).

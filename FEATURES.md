@@ -19,10 +19,20 @@ and the code itself.
 ## 2. OpenAI-compatible client
 
 - Chat completions with tool calls over any OpenAI-compatible endpoint.
+- Config file `<config>/automaton/config.toml` (`$XDG_CONFIG_HOME` →
+  `~/.config` on Linux, via the `dirs` crate — the same directory as the
+  user tactics and the user-level `mcp.toml`): an `[llm]` section with
+  `base_url`, `model` and `api_key_env` (the NAME of the env var the API
+  key is read from). Priority: CLI arguments > environment variables >
+  config file > built-in defaults. A malformed file is a startup error; a
+  missing file is fine; unknown keys are ignored; empty values are
+  rejected.
 - Configurable base URL (`--base-url` / `AUTOMATON_BASE_URL`, default
   `https://api.openai.com/v1`), model (`--model` / `AUTOMATON_MODEL`,
-  default `gpt-4o`), API key from env (`AUTOMATON_API_KEY`, fallback
-  `OPENAI_API_KEY`).
+  default `gpt-4o`).
+- API key chain: `AUTOMATON_API_KEY` > the env var named by `api_key_env`
+  > `OPENAI_API_KEY` > error; a named variable that is not set is a hard
+  error naming it (no silent fall-through to `OPENAI_API_KEY`).
 - Per-role models (each defaults to the main model):
   `--safety-model` / `AUTOMATON_SAFETY_MODEL`, `--gate-model` /
   `AUTOMATON_GATE_MODEL`, `--summary-model` / `AUTOMATON_SUMMARY_MODEL`,

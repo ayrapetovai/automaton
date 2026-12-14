@@ -34,6 +34,26 @@ is allowed.
 - An interview with the user at decision forks.
 - Even the dumbest LLM should be amplified by this program.
 
+## Configuration
+
+The LLM connection settings can also live in a config file:
+`$XDG_CONFIG_HOME/automaton/config.toml` (`~/.config/automaton/config.toml`
+when `XDG_CONFIG_HOME` is unset — the same directory as the user tactics and
+the user-level `mcp.toml`):
+
+```toml
+[llm]
+base_url    = "http://169.254.160.204:47832/v1"
+model       = "qwen4-35b-a3b-ud-q4_k_xl"
+api_key_env = "MY_PROJECT_API_KEY"   # name of the env var the API key is read from
+```
+
+Priority: CLI arguments > environment variables (`AUTOMATON_BASE_URL`,
+`AUTOMATON_MODEL`, `AUTOMATON_API_KEY`) > config file > built-in defaults.
+The API key is resolved as: `AUTOMATON_API_KEY` > the variable named by
+`api_key_env` > `OPENAI_API_KEY`. A malformed config file is a startup
+error; a missing file is fine; unknown keys are ignored.
+
 ## Status
 
 Stage 0 (design) is complete: all decisions are recorded in
@@ -64,7 +84,10 @@ fallbacks for piped output, `--no-markdown`, and `NO_COLOR`. Stage 8 is
 implemented: the renderer gains GFM tables (box layout with alignment and
 in-cell wrapping) and syntax highlighting for fenced code blocks (syntect
 with a bundled 16-color-safe theme; COLORTERM-gated truecolor with a
-deterministic 16-color fallback). The implementation plan and stage progress
+deterministic 16-color fallback). Post-stage: the LLM connection settings
+can also live in a config file (`<config>/automaton/config.toml`), the
+lowest-priority configuration layer (see Configuration above). The
+implementation plan and stage progress
 are tracked in [`PLAN.md`](PLAN.md).
 
 ## Platforms
