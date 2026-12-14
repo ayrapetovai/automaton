@@ -36,27 +36,50 @@ is allowed.
 
 ## Configuration
 
-The LLM connection settings can also live in a config file:
+### Config file
+
+LLM connection settings can live in a config file:
 `$XDG_CONFIG_HOME/automaton/config.toml` (`~/.config/automaton/config.toml`
 when `XDG_CONFIG_HOME` is unset — the same directory as the user tactics and
 the user-level `mcp.toml`):
 
 ```toml
 [llm]
+# Any OpenAI-compatible endpoint.          Default: https://api.openai.com/v1
 base_url    = "http://169.254.160.204:47832/v1"
+# Model for the main dialogue.             Default: gpt-4o
 model       = "qwen4-35b-a3b-ud-q4_k_xl"
-api_key_env = "MY_PROJECT_API_KEY"   # name of the env var the API key is read from
+# Optional: the NAME of the env var the API key is read from (not the key
+# itself). Omit it entirely for keyless local servers.
+api_key_env = "MY_PROJECT_API_KEY"
 ```
 
-Priority: CLI arguments > environment variables (`AUTOMATON_BASE_URL`,
-`AUTOMATON_MODEL`, `AUTOMATON_API_KEY`) > config file > built-in defaults.
-The API key is resolved as: `AUTOMATON_API_KEY` > the variable named by
-`api_key_env` > `OPENAI_API_KEY`; a set-but-empty variable counts as
-unset at every layer. The key is optional — with no key anywhere,
-automaton runs unauthenticated (for local LLM servers that need none) and
-prints a note at startup; against a protected endpoint the server's own
-`401` surfaces the missing key. A malformed config file is a startup
-error; a missing file is fine; unknown keys are ignored.
+Every key is optional, and so is the `[llm]` section itself. Empty values
+are rejected as typos (express "unset" by omitting the key); a malformed
+file is a startup error; a missing file is fine; unknown keys are ignored.
+
+### Priority
+
+CLI arguments > environment variables > config file > built-in defaults:
+
+| Setting  | CLI flag     | Env var             | Config key      | Default                   |
+|----------|--------------|---------------------|-----------------|---------------------------|
+| Base URL | `--base-url` | `AUTOMATON_BASE_URL`| `llm.base_url`  | `https://api.openai.com/v1` |
+| Model    | `--model`    | `AUTOMATON_MODEL`   | `llm.model`     | `gpt-4o`                  |
+
+The per-role models (safety, gate, summary, analyst) have env vars and CLI
+flags only and default to the main model.
+
+### API key
+
+The key is resolved as: `AUTOMATON_API_KEY` > the variable named by
+`api_key_env` > `OPENAI_API_KEY`; the first non-empty value wins — a
+set-but-empty variable counts as unset at every layer.
+
+The key is **optional**: with no key anywhere, automaton runs
+unauthenticated (it sends no `Authorization` header at all) and prints a
+note at startup — for local LLM servers that need none. Against a
+protected endpoint the server's own `401` surfaces the missing key.
 
 ## Status
 
