@@ -374,11 +374,17 @@ fn refresh_prompt(tactic: Option<&TacticRuntime>, session: &mut Session) {
 }
 
 /// The tools offered to the model: the base tools, `state_done` while a
-/// tactic is active, plus every configured MCP server's tools (stage 6,
+/// tactic is active AND its workflow is not yet terminal (once the FSM
+/// reached DONE/ABORTED the tool disappears — the model cannot fire a
+/// redundant terminal `state_done`; the system prompt announces the
+/// terminal state), plus every configured MCP server's tools (stage 6,
 /// GRILLING 6.4).
 fn tool_defs(tactic: &Option<TacticRuntime>, mcp: &mcp::Manager) -> Vec<ToolDef> {
     let mut defs = tools::tool_defs();
-    if tactic.is_some() {
+    if tactic
+        .as_ref()
+        .is_some_and(|runtime| !runtime.fsm.is_terminal())
+    {
         defs.push(tools::state_done_def());
     }
     defs.extend(mcp.tool_defs());
@@ -742,4 +748,53 @@ async fn run_command_with_safety_check(
     }
 
     tools::run_command(command).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A runtime on the built-in `fix_bug` fixture; the journal writes under
+    /// a temp directory (the journal tests use the same pattern), the
+    /// session name separating the two tests' files.
+    fn runtime(session: &str) -> TacticRuntime {
+        let dir = std::env::temp_dir().join(format!("automaton_ui_{}", std::process::id()));
+        TacticRuntime {
+            fsm: Fsm::new(tactic::parse(tactic::FIX_BUG).unwrap()).unwrap(),
+            journal: Journal::open_at(&dir, session).unwrap(),
+            gates: GateState::default(),
+            inputs: Default::default(),
+        }
+    }
+
+    fn offers_state_done(defs: &[ToolDef]) -> bool {
+        defs.iter().any(|def| def.function.name == "state_done")
+    }
+
+    /// Walks the fixture FSM to the terminal state (reproduce → report →
+    /// fix → verify → done).
+    fn to_done(tactic: &mut TacticRuntime) {
+        for _ in 0..4 {
+            let current = tactic.fsm.current().to_string();
+            let candidates = tactic.fsm.state_done_check(&current).unwrap();
+            tactic.fsm.apply(&candidates[0].to).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn state_done_is_offered_while_the_workflow_runs() {
+        let rt = runtime("offered");
+        let mcp = mcp::Manager::start(vec![]).await;
+        assert!(offers_state_done(&tool_defs(&Some(rt), &mcp)));
+    }
+
+    #[tokio::test]
+    async fn state_done_disappears_in_a_terminal_state() {
+        let mut rt = runtime("terminal");
+        to_done(&mut rt);
+        let mcp = mcp::Manager::start(vec![]).await;
+        // The model cannot fire a redundant terminal `state_done`: once the
+        // FSM is DONE the tool is no longer offered.
+        assert!(!offers_state_done(&tool_defs(&Some(rt), &mcp)));
+    }
 }
