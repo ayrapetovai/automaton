@@ -615,3 +615,25 @@ skipped, no-key-anywhere = unauthenticated, precedence unchanged) + two
 mock-server client tests (no `Authorization` with an empty key;
 `Bearer <key>` with one). Suite: 190 green, clippy at the 13-warning
 baseline.
+
+## Post-stage — mutation round for the optional API key (2026-12-14)
+
+Full re-round on the optional-key code: **66 patterns** — the 58-pattern
+regression block (all still killed, including the four gap-closers from
+the previous round) plus 8 new patterns for the optional-key change; the
+3 patterns targeting the old error-path key chain were dropped as
+obsolete with the rewrite.
+
+- First pass: **65 killed / 1 survived / 0 invalid** (148 s).
+- Survivor: `resolve_named_var_wiring_dropped` — a real gap: the chain
+  tests only exercise the pure `pick_api_key` core, so mutating the
+  named-variable lookup in `resolve_api_key` to `None` passed. Closed
+  with `named_var_wiring_reads_the_config_named_variable`, which drives
+  the real function through the environment (edition-2024 unsafe
+  `set_var`, scoped to variables no other test reads; run 3× to rule
+  out flakes) — commit `3b5a0ee`.
+- Re-run of the mutant: **1/1 killed** → effectively 66/66.
+- Suite: 191 unit tests green; clippy unchanged (13 pre-existing
+  warnings). The startup note in `main.rs` remains intentionally
+  unmutated (no test module in the bin; covered by the real-binary
+  checks).
