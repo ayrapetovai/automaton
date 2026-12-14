@@ -637,3 +637,25 @@ obsolete with the rewrite.
   warnings). The startup note in `main.rs` remains intentionally
   unmutated (no test module in the bin; covered by the real-binary
   checks).
+
+## Post-stage — redundant terminal state_done (2026-12-14)
+
+Known gap (reported during the work, never fixed): the model kept firing
+`state_done` after the FSM was already DONE/ABORTED — the tool stayed
+advertised and `state_done_check` answered with an error, burning a
+round-trip per stray call.
+
+Fix (prevention over correction, commit `b7952cf`): `tool_defs` offers
+`state_done` only while a tactic is loaded AND the FSM is not terminal —
+in terminal states the tool simply disappears from the tool list (the
+system prompt already announces the terminal state). The
+`state_done_check` error stays as a backstop (paused path, future
+callers). New `ui.rs` test module: two tests covering both sides
+(offered mid-workflow, gone when terminal).
+
+- Mutation round: **68/68 killed, 0 survived, 0 invalid** (148 s) —
+  66-pattern regression block plus two new patterns for the fix
+  (`tool_defs_terminal_check_dropped`,
+  `tool_defs_offered_only_when_terminal`).
+- Suite: 193 unit tests green; clippy unchanged (13 pre-existing
+  warnings).
