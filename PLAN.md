@@ -560,3 +560,28 @@ Implementation notes:
   config URL fills the gap (observed in the request error URL); malformed
   file → startup error; no file → built-in default (reached the real
   OpenAI endpoint with the fake key → 401).
+
+## Post-stage — mutation-testing round (rebuilt harness, 2026-12-14)
+
+The harness (`/tmp/opencode/automaton_mutate/mutate.py`, 78 patterns) was
+lost with the /tmp cleanup; rebuilt 2026-12-14 with a fresh 61-pattern set
+covering every module (config weighted heaviest: 13 patterns for the
+config-file layer; fsm 5, gate 10, compaction 6, tools 5, mcp 4, journal 3,
+analyst 2, catalog/session/strategy/install 1 each, client 2, markdown 7).
+
+- Round: **57/61 killed, 4 survived, 0 invalid** (136 s).
+- The four survivors were genuine coverage gaps, all closed (commit
+  `2ed1b21`):
+  1. `cfg_default_base_url_wrong` — `defaults_are_applied` asserted against
+     the `DEFAULT_*` constants themselves (tautological); now asserted
+     against the literals.
+  2. `gate_output_not_clipped` — no test for the 16 KB command-gate output
+     clip; added (`command_gate_clips_its_output`).
+  3. `compaction_tool_orphan_guard_dropped` — the existing orphan test never
+     reaches the split boundary; added
+     `split_tail_moves_past_a_tool_result_at_the_boundary` (the budget is
+     exhausted right at a tool result).
+  4. `strategy_title_check_dropped` — no rejection test for an empty-title
+     manifest; added (`empty_title_is_rejected`).
+- Re-run of the four mutants: **4/4 killed**. Suite: 188 unit tests green;
+  clippy unchanged (13 pre-existing warnings).
