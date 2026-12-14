@@ -488,4 +488,23 @@ mod tests {
             ""
         );
     }
+
+    #[test]
+    fn named_var_wiring_reads_the_config_named_variable() {
+        // The pure-core tests above cannot catch a broken WIRING in
+        // resolve_api_key (e.g. the named variable never consulted), so
+        // this drives the real function through the environment.
+        // SAFETY (edition 2024): env mutation is process-global, but no
+        // other test in this suite reads these variables, and the changes
+        // are confined to this test process.
+        unsafe {
+            std::env::remove_var("AUTOMATON_API_KEY");
+            std::env::set_var("AUTOMATON_WIRING_TEST_KEY", "from-config");
+        }
+        let key = resolve_api_key(Some("AUTOMATON_WIRING_TEST_KEY"));
+        unsafe {
+            std::env::remove_var("AUTOMATON_WIRING_TEST_KEY");
+        }
+        assert_eq!(key, "from-config");
+    }
 }
