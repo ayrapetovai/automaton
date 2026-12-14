@@ -543,8 +543,9 @@ Decisions (user-accepted 2026-12-14):
 
 Implementation notes:
 
-- `src/config.rs`: `ConfigFile`/`LlmConfig` serde structs;
-  `load_config_file()` / `load_config_file_from(path)` (path injectable —
+- `src/config.rs`: `ConfigFile`/`LlmConfig` serde structs (module-private —
+  the only entry point is `Config::from_cli`);
+  `load_config_file_from(path)` (path injectable —
   no `XDG_CONFIG_HOME` mutation in tests); pure `resolve_llm` and
   `pick_api_key` cores so the priority matrix and the key chain are
   unit-testable without touching the filesystem or the environment;

@@ -92,20 +92,20 @@ pub enum Command {
 /// `~/.config`), elsewhere the platform config dir — the same directory as
 /// the user tactics and the user-level `mcp.toml`.
 #[derive(Debug, Deserialize)]
-pub struct ConfigFile {
+struct ConfigFile {
     #[serde(default)]
-    pub llm: LlmConfig,
+    llm: LlmConfig,
 }
 
 /// The `[llm]` section: the LLM connection defaults.
 #[derive(Debug, Default, Deserialize)]
-pub struct LlmConfig {
-    pub base_url: Option<String>,
-    pub model: Option<String>,
+struct LlmConfig {
+    base_url: Option<String>,
+    model: Option<String>,
     /// The NAME of the env var the API key is read from (not the key
     /// itself). Resolution: `AUTOMATON_API_KEY` > this variable >
     /// `OPENAI_API_KEY`.
-    pub api_key_env: Option<String>,
+    api_key_env: Option<String>,
 }
 
 impl ConfigFile {
@@ -125,21 +125,11 @@ impl ConfigFile {
     }
 }
 
-/// Load the config file from the platform config directory
-/// (`automaton_config_dir()`); a missing file or missing directory is
-/// `Ok(None)`.
-pub fn load_config_file() -> Result<Option<ConfigFile>> {
-    let Some(dir) = automaton_config_dir() else {
-        return Ok(None);
-    };
-    load_config_file_from(&dir.join("config.toml"))
-}
-
 /// Parse the config file at `path`. A missing file is `Ok(None)`; a
 /// malformed file is a hard error (fail fast — the user wrote it on
 /// purpose; silently ignoring it could send traffic to the wrong endpoint).
 /// Unknown keys are ignored (forward compatibility).
-pub fn load_config_file_from(path: &std::path::Path) -> Result<Option<ConfigFile>> {
+fn load_config_file_from(path: &std::path::Path) -> Result<Option<ConfigFile>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -177,10 +167,13 @@ pub struct Config {
 
 impl Config {
     pub fn from_cli(cli: Cli) -> Result<Self> {
-        let file = load_config_file()?;
+        let file = match automaton_config_dir() {
+            Some(dir) => load_config_file_from(&dir.join("config.toml"))?,
+            None => None,
+        };
         let llm = file.as_ref().map(|f| &f.llm);
         let api_key = resolve_api_key(llm.and_then(|l| l.api_key_env.as_deref()))?;
-        let (base_url, model) = resolve_llm(&cli, file.as_ref());
+        let (base_url, model) = resolve_llm(&cli, llm);
         let safety_model = cli
             .safety_model
             .clone()
@@ -208,8 +201,7 @@ impl Config {
 
 /// The LLM connection resolution, pure for testability: CLI flag (with the
 /// env var already applied by clap) > config file > built-in default.
-fn resolve_llm(cli: &Cli, file: Option<&ConfigFile>) -> (String, String) {
-    let llm = file.map(|f| &f.llm);
+fn resolve_llm(cli: &Cli, llm: Option<&LlmConfig>) -> (String, String) {
     let base_url = cli
         .base_url
         .clone()
@@ -428,7 +420,7 @@ mod tests {
     fn config_file_fills_unset_flags() {
         let cli = cli(&["automaton"]);
         let file = file_from("[llm]\nbase_url = \"http://from-file/v1\"\nmodel = \"file-model\"\n");
-        let (base_url, model) = resolve_llm(&cli, Some(&file));
+        let (base_url, model) = resolve_llm(&cli, Some(&file.llm));
         assert_eq!(base_url, "http://from-file/v1");
         assert_eq!(model, "file-model");
     }
@@ -437,7 +429,7 @@ mod tests {
     fn flags_win_over_config_file() {
         let cli = cli(&["automaton", "--base-url", "http://from-cli/v1", "--model", "cli-model"]);
         let file = file_from("[llm]\nbase_url = \"http://from-file/v1\"\nmodel = \"file-model\"\n");
-        let (base_url, model) = resolve_llm(&cli, Some(&file));
+        let (base_url, model) = resolve_llm(&cli, Some(&file.llm));
         assert_eq!(base_url, "http://from-cli/v1");
         assert_eq!(model, "cli-model");
     }
