@@ -31,6 +31,9 @@ async fn main() -> Result<()> {
     }
 
     let config = Config::from_cli(cli)?;
+    if config.api_key.is_empty() {
+        println!("note: no API key — requests will be unauthenticated");
+    }
     let client = Client::new(config.base_url.clone(), config.api_key.clone())?;
 
     println!("automaton — type a message, /quit to exit");

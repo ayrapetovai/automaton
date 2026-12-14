@@ -31,8 +31,10 @@ and the code itself.
   `https://api.openai.com/v1`), model (`--model` / `AUTOMATON_MODEL`,
   default `gpt-4o`).
 - API key chain: `AUTOMATON_API_KEY` > the env var named by `api_key_env`
-  > `OPENAI_API_KEY` > error; a named variable that is not set is a hard
-  error naming it (no silent fall-through to `OPENAI_API_KEY`).
+  > `OPENAI_API_KEY`; a set-but-empty variable counts as unset at every
+  layer. The key is optional: with no key anywhere the session runs
+  unauthenticated (no `Authorization` header sent at all — local LLM
+  servers may require none) and a startup note says so.
 - Per-role models (each defaults to the main model):
   `--safety-model` / `AUTOMATON_SAFETY_MODEL`, `--gate-model` /
   `AUTOMATON_GATE_MODEL`, `--summary-model` / `AUTOMATON_SUMMARY_MODEL`,

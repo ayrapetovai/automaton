@@ -111,11 +111,14 @@ impl Client {
 
     async fn send(&self, request: &ChatRequest) -> Result<reqwest::Response> {
         let url = format!("{}/chat/completions", self.base_url);
-        let response = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(request)
+        let mut builder = self.http.post(&url).json(request);
+        // The API key is optional (local LLM servers may require no key):
+        // an empty key sends NO Authorization header at all — not even an
+        // empty `Bearer `.
+        if !self.api_key.is_empty() {
+            builder = builder.bearer_auth(&self.api_key);
+        }
+        let response = builder
             .send()
             .await
             .with_context(|| format!("failed to reach {url}"))?;
@@ -264,6 +267,55 @@ impl Accumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mock HTTP server that captures the request headers of one request
+    /// and then closes the connection; returns the captured headers.
+    async fn capture_request_headers(api_key: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while !buf.windows(4).any(|windowed| windowed == b"\r\n\r\n") {
+                if stream.read(&mut byte).await.unwrap() == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+            }
+            let headers = String::from_utf8_lossy(&buf).to_lowercase();
+            stream.shutdown().await.ok();
+            headers
+        });
+
+        let client = Client::new(format!("http://{addr}/v1"), api_key.to_string()).unwrap();
+        // The mock never answers a valid completion — the client's error is
+        // irrelevant; only the captured headers matter.
+        let _ = client
+            .chat("test-model", &[Message::User { content: "hi".to_string() }])
+            .await;
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_set_key_sends_the_bearer_header() {
+        let headers = capture_request_headers("secret-key").await;
+        assert!(
+            headers.contains("authorization: bearer secret-key"),
+            "unexpected headers: {headers}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_key_sends_no_authorization_header() {
+        let headers = capture_request_headers("").await;
+        assert!(
+            !headers.contains("authorization"),
+            "an empty key must omit the header entirely, got: {headers}"
+        );
+    }
 
     #[test]
     fn frames_are_split_on_blank_lines() {

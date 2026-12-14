@@ -172,7 +172,7 @@ impl Config {
             None => None,
         };
         let llm = file.as_ref().map(|f| &f.llm);
-        let api_key = resolve_api_key(llm.and_then(|l| l.api_key_env.as_deref()))?;
+        let api_key = resolve_api_key(llm.and_then(|l| l.api_key_env.as_deref()));
         let (base_url, model) = resolve_llm(&cli, llm);
         let safety_model = cli
             .safety_model
@@ -216,38 +216,30 @@ fn resolve_llm(cli: &Cli, llm: Option<&LlmConfig>) -> (String, String) {
 }
 
 /// The API key chain: `AUTOMATON_API_KEY` > the env var named by
-/// `api_key_env` in the config file > `OPENAI_API_KEY`. A named variable
-/// that is not set is a hard error naming the variable — falling through
-/// to `OPENAI_API_KEY` could silently send the wrong key to the wrong
-/// endpoint.
-fn resolve_api_key(configured_var: Option<&str>) -> Result<String> {
+/// `api_key_env` in the config file > `OPENAI_API_KEY`. The key is
+/// optional: a set-but-empty variable counts as unset at every layer, and
+/// when none of them yields a key the session runs unauthenticated (an
+/// empty key — local LLM servers may require no key).
+fn resolve_api_key(configured_var: Option<&str>) -> String {
     pick_api_key(
         std::env::var("AUTOMATON_API_KEY").ok(),
         std::env::var("OPENAI_API_KEY").ok(),
-        configured_var.map(|name| (name, std::env::var(name).ok())),
+        configured_var.and_then(|name| std::env::var(name).ok()),
     )
 }
 
-/// The pure core of the API key chain (see `resolve_api_key`).
+/// The pure core of the API key chain (see `resolve_api_key`): the first
+/// non-empty value wins; an empty value means "no key" at every layer.
 fn pick_api_key(
     automaton_key: Option<String>,
     openai_key: Option<String>,
-    named: Option<(&str, Option<String>)>,
-) -> Result<String> {
-    if let Some(key) = automaton_key {
-        return Ok(key);
-    }
-    if let Some((name, value)) = named {
-        return value.ok_or_else(|| {
-            anyhow::anyhow!("`api_key_env = \"{name}\"` in the config file names an env var that is not set")
-        });
-    }
-    openai_key.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no API key set: export AUTOMATON_API_KEY, or set `api_key_env` in \
-             <config>/automaton/config.toml and export that variable, or OPENAI_API_KEY"
-        )
-    })
+    named_key: Option<String>,
+) -> String {
+    let non_empty = |value: Option<String>| value.filter(|key| !key.is_empty());
+    non_empty(automaton_key)
+        .or_else(|| non_empty(named_key))
+        .or_else(|| non_empty(openai_key))
+        .unwrap_or_default()
 }
 
 /// The automaton config directory `<config>/automaton` (the `dirs` crate —
@@ -440,46 +432,60 @@ mod tests {
 
     #[test]
     fn api_key_automaton_var_wins() {
-        let key = pick_api_key(
-            Some("automaton".to_string()),
-            Some("openai".to_string()),
-            Some(("NAMED", Some("named".to_string()))),
-        )
-        .unwrap();
-        assert_eq!(key, "automaton");
+        assert_eq!(
+            pick_api_key(
+                Some("automaton".to_string()),
+                Some("openai".to_string()),
+                Some("named".to_string())
+            ),
+            "automaton"
+        );
     }
 
     #[test]
     fn api_key_named_var_wins_over_openai() {
-        let key = pick_api_key(
-            None,
-            Some("openai".to_string()),
-            Some(("NAMED", Some("named".to_string()))),
-        )
-        .unwrap();
-        assert_eq!(key, "named");
-    }
-
-    #[test]
-    fn api_key_named_var_unset_is_an_error() {
-        let err = pick_api_key(None, Some("openai".to_string()), Some(("NAMED", None))).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("NAMED"), "the error must name the variable: {msg}");
-        assert!(msg.contains("api_key_env"), "unexpected: {msg}");
+        assert_eq!(
+            pick_api_key(None, Some("openai".to_string()), Some("named".to_string())),
+            "named"
+        );
     }
 
     #[test]
     fn api_key_falls_back_to_openai() {
-        let key = pick_api_key(None, Some("openai".to_string()), None).unwrap();
-        assert_eq!(key, "openai");
+        assert_eq!(pick_api_key(None, Some("openai".to_string()), None), "openai");
     }
 
     #[test]
-    fn api_key_missing_everywhere_is_an_error() {
-        let err = pick_api_key(None, None, None).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("AUTOMATON_API_KEY"), "unexpected: {msg}");
-        assert!(msg.contains("api_key_env"), "unexpected: {msg}");
-        assert!(msg.contains("OPENAI_API_KEY"), "unexpected: {msg}");
+    fn api_key_empty_values_are_skipped() {
+        // A set-but-empty variable counts as unset at every layer.
+        assert_eq!(
+            pick_api_key(
+                Some(String::new()),
+                Some("openai".to_string()),
+                Some(String::new())
+            ),
+            "openai"
+        );
+        // ... including the variable named by `api_key_env`: no hard error,
+        // just the next source in the chain.
+        assert_eq!(
+            pick_api_key(None, Some("openai".to_string()), Some(String::new())),
+            "openai"
+        );
+    }
+
+    #[test]
+    fn api_key_no_key_anywhere_is_unauthenticated() {
+        // The key is optional: local LLM servers may require no key — the
+        // empty key means "run unauthenticated", not an error.
+        assert_eq!(pick_api_key(None, None, None), "");
+        assert_eq!(
+            pick_api_key(
+                Some(String::new()),
+                Some(String::new()),
+                Some(String::new())
+            ),
+            ""
+        );
     }
 }

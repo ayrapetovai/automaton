@@ -51,7 +51,11 @@ api_key_env = "MY_PROJECT_API_KEY"   # name of the env var the API key is read f
 Priority: CLI arguments > environment variables (`AUTOMATON_BASE_URL`,
 `AUTOMATON_MODEL`, `AUTOMATON_API_KEY`) > config file > built-in defaults.
 The API key is resolved as: `AUTOMATON_API_KEY` > the variable named by
-`api_key_env` > `OPENAI_API_KEY`. A malformed config file is a startup
+`api_key_env` > `OPENAI_API_KEY`; a set-but-empty variable counts as
+unset at every layer. The key is optional — with no key anywhere,
+automaton runs unauthenticated (for local LLM servers that need none) and
+prints a note at startup; against a protected endpoint the server's own
+`401` surfaces the missing key. A malformed config file is a startup
 error; a missing file is fine; unknown keys are ignored.
 
 ## Status

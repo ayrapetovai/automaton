@@ -585,3 +585,33 @@ analyst 2, catalog/session/strategy/install 1 each, client 2, markdown 7).
      manifest; added (`empty_title_is_rejected`).
 - Re-run of the four mutants: **4/4 killed**. Suite: 188 unit tests green;
   clippy unchanged (13 pre-existing warnings).
+
+## Post-stage — optional API key (keyless local servers, 2026-12-14)
+
+Local LLM hosting services (llama.cpp, vLLM without `--api-key`, ollama)
+may require no key; refusing to start without one was friction. Decisions
+(user-confirmed):
+
+1. **Always optional, no opt-in flag.** No key anywhere → automaton starts
+   and runs unauthenticated, printing
+   `note: no API key — requests will be unauthenticated` at startup.
+   Against a protected endpoint the server's own `401` surfaces it.
+2. **Empty ≡ unset, uniformly, in env vars.** `AUTOMATON_API_KEY=`, an
+   empty named variable, and `OPENAI_API_KEY=` all count as "no key" and
+   fall through the chain; the earlier "set-but-empty = error" hardening
+   idea is retired by this. The config file keeps rejecting empty values
+   (`api_key_env = ""` is a typo; "no key" in the file = omit the key).
+3. **Named-but-missing variable = just no key** (no hard error): the chain
+   has no error paths at all — `pick_api_key` returns `String`, not
+   `Result<String>`.
+4. **Header omission:** `Client::send()` adds `Authorization: Bearer …`
+   only for a non-empty key — an empty key sends NO Authorization header
+   (not an empty `Bearer `).
+
+Code: `src/config.rs` (chain collapses to first non-empty of the three
+sources, else `""`), `src/llm/client.rs` (conditional bearer),
+`src/main.rs` (startup note). Tests: config chain rewritten (empty
+skipped, no-key-anywhere = unauthenticated, precedence unchanged) + two
+mock-server client tests (no `Authorization` with an empty key;
+`Bearer <key>` with one). Suite: 190 green, clippy at the 13-warning
+baseline.
