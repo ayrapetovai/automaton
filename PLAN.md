@@ -825,3 +825,13 @@ check gate (`check_gate_validation_dropped`,
 `check_gate_situation_omits_goal`,
 `check_gate_situation_empty_label_dropped`,
 `describe_gate_check_mislabeled`, `verdict_denial_route_escalates`).
+
+Live smoke run (2026-12-15, real endpoint, keyless): a scratch Rust
+project (one `src/main.rs`, 7 non-blank lines, none commented) run with
+`comment_every_line.toml` v3 — the model explored on its own, found the
+`.rs` file (the case the v2 tactic got wrong), commented every line with
+Rust's own `//` syntax, and called state_done. The check gate passed
+first attempt (the analyst read the written file from the journal's work
+record; no `gate_denied` in the journal, the transition applied). Post-
+run diff: only comments added, code byte-identical; the commented file
+still compiles and runs.
