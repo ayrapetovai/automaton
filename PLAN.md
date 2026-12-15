@@ -738,3 +738,15 @@ dispatch, `compose_in_editor`), `libc` on the unix target only.
 - One bug caught during development: the temp file leaked on a spawn
   failure (removal happened after the read-back); fixed by removing it
   on every exit path.
+
+Mutation round (2026-12-15): **78/78 killed, 0 survived, 0 invalid**
+(183 s) — the 68-pattern regression block plus 10 new patterns for the
+feature (`editor_fallback_resurrected`, `editor_failure_swallowed`,
+`editor_newline_not_stripped`, `temp_file_not_removed`,
+`edit_command_boundary_dropped`, `ctrl_e_ignored`,
+`eof_on_ctrl_d_dropped`, `backspace_pops_a_byte_not_a_char`,
+`replace_echoed_pointer_not_reset`, `partial_utf8_echoed_early`).
+Note: the harness had to be reconstructed from the conversation record —
+`/tmp/opencode` was wiped a second time (the first loss being the
+pre-2026-12-14 pattern set); all 78 patterns pre-flighted clean against
+the current code before the round.
