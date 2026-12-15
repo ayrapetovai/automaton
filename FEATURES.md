@@ -97,7 +97,7 @@ and the code itself.
 
 ## 6. Gates
 
-- Three gate types on a transition, AND semantics — the transition opens
+- Four gate types on a transition, AND semantics — the transition opens
   only when all gates open:
   - `command` — executed by the harness; success = rc == 0; `cwd` (with
     `{inputs.*}` resolution), `timeout_sec` (default 300), `env`; output
@@ -105,6 +105,10 @@ and the code itself.
   - `llm` — gate subagent verdict on the session checkpoint (§7) with the
     route guidelines baked into the prompt.
   - `mcp` with `required = true` — journal cross-check (§9).
+  - `check` — the analyst subagent (§10) opens every file the LLM wrote in
+    the current state (the journal's work record) and verifies the
+    criterion against the actual file contents; no repository search, no
+    shell. A denial carries the analyst's unmet list as the correction.
 - Verdict + route on deny: `allow` / `deny → retry_llm` (structured
   correction to the model) / `deny → ask_user` (inline escalation: help /
   permit forcibly / abort).

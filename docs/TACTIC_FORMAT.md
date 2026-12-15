@@ -121,6 +121,19 @@ to   = "done"
   command = "cargo test"
   timeout_sec = 600
 
+  # Analyst-confirmed work: the analyst (read_file) opens every file the
+  # LLM wrote in the current state — the journal's work record, no
+  # repository search, no shell — and verifies the criterion against the
+  # actual file contents. A denial carries the unmet list as correction.
+  [[transition.gate]]
+  type  = "check"
+  name  = "every_line_commented"
+  check = """
+  Every non-blank line of code in every file the LLM wrote in this state
+  carries, on that same line, a single-line comment in the language's own
+  syntax. On any uncommented line, deny with the file:line list.
+  """
+
 # --- Gate semantics ---------------------------------------------------------
 # - Several gates on a transition = AND: the transition opens when ALL
 #   gates have opened. The failure of any one — the transition is not
@@ -136,6 +149,10 @@ to   = "done"
 # - mcp gate with required = true: the harness cross-checks the session
 #   journal — was the given MCP tool called in the current state; if not →
 #   the gate is closed.
+# - check gate: the analyst subagent verifies the criterion against the
+#   actual files the LLM wrote in the current state (the journal's work
+#   record — no repository search, no shell); a denial carries the
+#   analyst's unmet list as the correction.
 ```
 
 ## 1a. Work report (decision on question 2)

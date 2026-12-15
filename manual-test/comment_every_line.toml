@@ -1,18 +1,17 @@
 # Manual-test tactic: force a comment on every line of code.
 #
-# The gate is deliberately strict so the run *proves* the work happened
-# instead of trusting the model:
+# Verification is the `check` gate (v3): the analyst subagent — which has
+# read_file — opens every file the LLM wrote in the state (the journal's
+# work record) and confirms the criterion against the actual file
+# contents. No repository search and no shell commands: the gate verifies
+# the result of the LLM's work, in any language.
 #
-#   comment -> done requires every_line_commented: a checker (plain
-#   find + awk — no scripting language needed) scans every .py / .c / .go
-#   file under the project root and each non-blank code line must carry a
-#   comment on that same line (`#` for Python, `//` for C and Go;
-#   comment-only and blank lines are fine).
+# The goal requires each file's own single-line comment syntax; the
+# analyst checks the criterion semantically, per language.
 #
 # The tactic never asks the model to create anything: the goal says to
 # report an empty project instead of inventing files, so a run against a
-# project without code (or without a test suite) finishes honestly instead
-# of chasing gates.
+# project without code finishes honestly instead of chasing gates.
 #
 # Inputs have defaults (TACTIC_FORMAT.md): repo_root is the directory
 # automaton was started in. Override it for another project:
@@ -20,9 +19,9 @@
 
 [tactic]
 id           = "comment_every_line"
-version      = 2
+version      = 3
 title        = "Comment every line of code"
-description  = "Add a comment to every non-blank line of code in the project; a checker gate proves it line by line."
+description  = "Add a comment to every non-blank line of code in the project; the analyst confirms the work against the written files."
 applies_when = "The project's code should be documented line by line."
 entry        = "comment"
 
@@ -36,26 +35,35 @@ id    = "comment"
 title = "Comment every line"
 kind  = "task"
 goal  = """
-Add a comment to EVERY non-blank line of code in the source files under the
-project root (.py, .c and .go files): after each line of code, on that same
-line, write a comment explaining what the line does — use `#` for Python and
-`//` for C and Go. Comment-only lines and blank lines need nothing. Do not
-delete, disable, reorder, or reformat any code — comment it. If the project
-contains no such files, or there is nothing left to comment, say so plainly
-in your report instead of creating new files.
+Add a comment to EVERY non-blank line of code in the project: after each
+line of code, on that same line, write the single-line comment for the
+language of that file, explaining what the line does. Use the comment
+syntax of the language the file is actually written in (`#` for
+Python/shell/Ruby/YAML/TOML, `//` for Rust/C/C++/JS/TS/Go/Java, `--`
+for SQL/Lua/Haskell) — never a marker that is not a comment in that
+language. Explore the project to find its source files; the project's
+language is not assumed, and you report "no source files" only if the
+project genuinely contains none. Comment-only lines and blank lines need
+nothing. Do not delete, disable, reorder, or reformat any code — comment
+it. Your report must list every file you commented.
 """
 
 [[transition]]
 from  = "comment"
 to    = "done"
 
-  # Every non-blank code line carries a comment. The checker walks all
-  # .py / .c / .go files under the project root (find + awk only); a line
-  # that is not blank and contains no comment marker is reported as
-  # file:line, and the gate closes while any are reported.
+  # The analyst confirms the work against the actual files: every file the
+  # LLM wrote in this state is opened (read_file) and checked line by line
+  # — the result of the work, not a search of the repository.
   [[transition.gate]]
-  type        = "command"
-  name        = "every_line_commented"
-  command     = '''out=$(find . \( -name '*.py' -o -name '*.c' -o -name '*.go' \) -print0 | xargs -0 awk 'FNR==1{m=(FILENAME ~ /\.py$/)?"#":"//"} {t=$0; gsub(/[ \t]/,"",t); if(t!="" && index($0,m)==0) print FILENAME":"FNR}' 2>/dev/null); if [ -n "$out" ]; then echo "uncommented:"; echo "$out"; exit 1; fi; echo "uncommented: none"'''
-  cwd         = "{inputs.repo_root}"
-  timeout_sec = 60
+  type  = "check"
+  name  = "every_line_commented"
+  check = """
+Every non-blank line of code in every file the LLM wrote in this state
+carries, on that same line, a single-line comment — in the comment syntax
+of the language the file is written in — explaining what the line does.
+Open each written file and verify line by line; comment-only lines and
+blank lines are fine. A marker that is not a comment in the file's
+language does not count. On any uncommented line or wrong marker, deny
+with the file:line list.
+"""

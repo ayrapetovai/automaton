@@ -214,7 +214,7 @@ pub async fn evaluate(
         let attempt = gates.attempts.count(&from, &to) + 1;
         let mut denial: Option<GateOutcomeDetail> = None;
         for gate in &candidate.gate {
-            match run_gate(client, config, inputs, journal, history, gate, &from, &to, attempt).await? {
+            match run_gate(client, config, inputs, journal, history, fsm, report, gate, &from, &to, attempt).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Deny(detail) => {
                     denial = Some(detail);
@@ -389,6 +389,8 @@ async fn run_gate(
     inputs: &HashMap<String, String>,
     journal: &Journal,
     history: &[Message],
+    fsm: &Fsm,
+    report: &str,
     gate: &Gate,
     from: &str,
     to: &str,
@@ -411,29 +413,78 @@ async fn run_gate(
             tool,
             required,
         } => Ok(mcp_gate(journal, name, server, tool, *required)),
+        Gate::Check { name, check } => {
+            // The analyst verifies the criterion against the actual files
+            // the LLM wrote in the current state (the journal's work
+            // record) — the result of the work, not the report about it.
+            // A failed check is fail closed, like the report check.
+            let situation =
+                check_gate_situation(fsm, report, check, &journal.current_state_writes());
+            Ok(match analyst::check_work(client, config, history, &situation).await {
+                Ok(verdict) if verdict.matches => GateOutcome::Pass,
+                Ok(verdict) => GateOutcome::Deny(check_denial(name, check, verdict)),
+                Err(error) => GateOutcome::Deny(GateOutcomeDetail {
+                    gate: name.to_string(),
+                    reason: format!("the work check failed ({error:#}); treated as unmet"),
+                    route: Route::RetryLlm,
+                    requirement: Some(check.to_string()),
+                    output: None,
+                }),
+            })
+        }
     }
 }
 
 /// The denial of the analyst work-report check (TACTIC_FORMAT.md 1a).
 fn report_denial(verdict: analyst::ReportVerdict) -> GateOutcomeDetail {
-    let mut reason = verdict.reason;
+    verdict_denial(
+        REPORT_CHECK_GATE.to_string(),
+        &verdict,
+        "discrepancies:",
+        "make the report match the actual project state".to_string(),
+        "the report does not match the project state",
+    )
+}
+
+/// The denial of a `check` gate: the analyst's work verdict, with the
+/// criterion as the requirement.
+fn check_denial(name: &str, check: &str, verdict: analyst::ReportVerdict) -> GateOutcomeDetail {
+    verdict_denial(
+        name.to_string(),
+        &verdict,
+        "unmet:",
+        check.to_string(),
+        "the work does not satisfy the gate criterion",
+    )
+}
+
+/// Assembles a denial from an analyst verdict: its reason plus the item
+/// list, the requirement text, and the fallback reason.
+fn verdict_denial(
+    gate: String,
+    verdict: &analyst::ReportVerdict,
+    list_label: &str,
+    requirement: String,
+    fallback: &str,
+) -> GateOutcomeDetail {
+    let mut reason = verdict.reason.clone();
     if !verdict.discrepancies.is_empty() {
         if !reason.is_empty() {
             reason.push('\n');
         }
-        reason.push_str("discrepancies:");
+        reason.push_str(list_label);
         for item in &verdict.discrepancies {
             reason.push_str(&format!("\n  - {item}"));
         }
     }
     if reason.is_empty() {
-        reason = "the report does not match the project state".to_string();
+        reason = fallback.to_string();
     }
     GateOutcomeDetail {
-        gate: REPORT_CHECK_GATE.to_string(),
+        gate,
         reason,
         route: Route::RetryLlm,
-        requirement: Some("make the report match the actual project state".to_string()),
+        requirement: Some(requirement),
         output: None,
     }
 }
@@ -461,6 +512,29 @@ fn report_situation(fsm: &Fsm, transition: &Transition, report: &str) -> String 
     situation
 }
 
+/// The situation block for the analyst's work check (the `check` gate):
+/// the current state and goal, the criterion, the files the LLM wrote in
+/// the current state (the journal's work record), and the report.
+fn check_gate_situation(fsm: &Fsm, report: &str, check: &str, writes: &[String]) -> String {
+    let mut situation = String::new();
+    if let Some(state) = fsm.current_state() {
+        situation.push_str(&format!(
+            "Current state: {} — {}\nGoal: {}\n",
+            state.id, state.title, state.goal
+        ));
+    }
+    situation.push_str(&format!("The gate criterion:\n{check}\n"));
+    situation.push_str("Files the LLM wrote in this state:\n");
+    if writes.is_empty() {
+        situation.push_str("  (none)\n");
+    }
+    for path in writes {
+        situation.push_str(&format!("  {path}\n"));
+    }
+    situation.push_str(&format!("The LLM reports:\n{report}\n"));
+    situation
+}
+
 fn describe_gate(gate: &Gate) -> String {
     match gate {
         Gate::Command { name, command, .. } => {
@@ -473,6 +547,7 @@ fn describe_gate(gate: &Gate) -> String {
             tool,
             required,
         } => format!("mcp `{name}`: {server}.{tool} (required: {required})"),
+        Gate::Check { name, check } => format!("check `{name}`: {check}"),
     }
 }
 
@@ -1054,5 +1129,56 @@ mod tests {
         assert!(situation.contains("Current state: reproduce"));
         assert!(situation.contains("did the work"));
         assert!(situation.contains("command `repro_exists`"));
+    }
+
+    #[test]
+    fn describe_gate_covers_the_check_gate() {
+        let gate = Gate::Check {
+            name: "g".to_string(),
+            check: "the work is done".to_string(),
+        };
+        assert_eq!(describe_gate(&gate), "check `g`: the work is done");
+    }
+
+    #[test]
+    fn check_gate_situation_lists_goal_criterion_writes_and_report() {
+        let parsed = crate::tactic::parse(crate::tactic::FIX_BUG).unwrap();
+        let fsm = Fsm::new(parsed).unwrap();
+        let writes = vec!["src/a.rs".to_string()];
+        let situation =
+            check_gate_situation(&fsm, "did the work", "every line commented", &writes);
+        assert!(situation.contains("Current state:"));
+        assert!(situation.contains("every line commented"));
+        assert!(situation.contains("Files the LLM wrote in this state:"));
+        assert!(situation.contains("src/a.rs"));
+        assert!(situation.contains("did the work"));
+
+        let empty = check_gate_situation(&fsm, "no files", "criterion", &[]);
+        assert!(empty.contains("(none)"));
+        assert!(!empty.contains("src/a.rs"));
+    }
+
+    #[test]
+    fn check_denial_carries_the_analyst_verdict() {
+        let verdict = analyst::ReportVerdict {
+            matches: false,
+            reason: "two lines are uncommented".to_string(),
+            discrepancies: vec!["src/a.rs:12".to_string()],
+        };
+        let denial = check_denial("g", "the criterion", verdict);
+        assert_eq!(denial.gate, "g");
+        assert!(denial.reason.contains("two lines are uncommented"));
+        assert!(denial.reason.contains("src/a.rs:12"));
+        assert_eq!(denial.route, Route::RetryLlm);
+        assert_eq!(denial.requirement.as_deref(), Some("the criterion"));
+
+        // A silent verdict falls back to the generic reason.
+        let silent = analyst::ReportVerdict {
+            matches: false,
+            reason: String::new(),
+            discrepancies: Vec::new(),
+        };
+        let denial = check_denial("g", "the criterion", silent);
+        assert_eq!(denial.reason, "the work does not satisfy the gate criterion");
     }
 }

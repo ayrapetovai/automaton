@@ -138,6 +138,10 @@ pub enum Gate {
         #[serde(default)]
         required: bool,
     },
+    /// Analyst-confirmed work gate: the analyst subagent (with `read_file`)
+    /// verifies the criterion against the actual files the LLM wrote in the
+    /// current state — the journal's work record, not a repository search.
+    Check { name: String, check: String },
 }
 
 /// Loads a tactic from a TOML file and validates its structure.
@@ -242,6 +246,12 @@ pub fn validate(tactic: &Tactic) -> Result<(), String> {
                 Gate::Mcp { server, tool, .. } if server.is_empty() || tool.is_empty() => {
                     return Err(format!(
                         "tactic `{}`: an mcp gate misses server or tool",
+                        header.id
+                    ));
+                }
+                Gate::Check { check, .. } if check.trim().is_empty() => {
+                    return Err(format!(
+                        "tactic `{}`: a check gate has an empty check",
                         header.id
                     ));
                 }
@@ -393,6 +403,48 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn check_gate_parses_and_an_empty_check_is_rejected() {
+        const TACTIC: &str = r#"
+[tactic]
+id    = "check_demo"
+title = "check demo"
+entry = "work"
+
+[[state]]
+id    = "work"
+title = "work"
+goal  = "do the work"
+
+[[transition]]
+from = "work"
+to   = "done"
+
+  [[transition.gate]]
+  type  = "check"
+  name  = "every_line_commented"
+  check = "every line carries its language's single-line comment"
+"#;
+        let tactic = parse(TACTIC).unwrap();
+        match &tactic.transition[0].gate[0] {
+            Gate::Check { name, check } => {
+                assert_eq!(name, "every_line_commented");
+                assert!(check.contains("single-line comment"));
+            }
+            other => panic!("unexpected gate: {other:?}"),
+        }
+
+        let empty = TACTIC.replace(
+            "check = \"every line carries its language's single-line comment\"",
+            "check = \"   \"",
+        );
+        let error = parse(&empty).unwrap_err().to_string();
+        assert!(
+            error.contains("a check gate has an empty check"),
+            "unexpected: {error}"
+        );
     }
 
     #[test]

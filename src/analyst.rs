@@ -242,6 +242,34 @@ pub async fn check_report(
     serde_json::from_value(value).context("the report verdict does not match the required format")
 }
 
+/// Checks the work performed in the current state against a `check` gate
+/// criterion: the analyst opens every file the LLM wrote (the situation
+/// lists them) and verifies the criterion against the actual file
+/// contents — the result of the work, not the report about it.
+pub async fn check_work(
+    client: &Client,
+    config: &Config,
+    context: &[Message],
+    situation: &str,
+) -> Result<ReportVerdict> {
+    let task = format!(
+        "You are the automaton analyst. A gate demands of the work just \
+         performed by the main LLM:\n\n{situation}\n\
+         Open every file listed under \"Files the LLM wrote\" with read_file \
+         and verify the criterion against the actual file contents — do not \
+         trust the report. If the list is empty, judge the criterion \
+         against the situation. Respond with ONLY a JSON object, no prose, \
+         no code fences:\n\
+         {{\n  \
+           \"matches\": <true if the work satisfies the criterion, otherwise false>,\n  \
+           \"reason\": \"<1-2 sentences>\",\n  \
+           \"discrepancies\": [\"<each file:line or file that does not satisfy the criterion>\"]\n\
+         }}"
+    );
+    let value = run(client, config, context, &task).await?;
+    serde_json::from_value(value).context("the work verdict does not match the required format")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

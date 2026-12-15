@@ -137,6 +137,35 @@ impl Journal {
         }
         called
     }
+
+    /// Paths of the files the LLM wrote in the current state — the work
+    /// record for the `check` gate: `tool_file` "write" events recorded
+    /// after the last `state_entered` (the same scoping as the MCP gate;
+    /// entering a state resets the record). Reads do not count; the order
+    /// of the first write is kept and duplicates collapse.
+    pub fn current_state_writes(&self) -> Vec<String> {
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let mut writes: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            match event["type"].as_str() {
+                Some("state_entered") => writes.clear(),
+                Some("tool_file") if event["operation"] == "write" => {
+                    if let Some(path) = event["path"].as_str()
+                        && !writes.iter().any(|kept| kept == path)
+                    {
+                        writes.push(path.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        writes
+    }
 }
 
 #[derive(Serialize)]
@@ -216,6 +245,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(text.lines().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn current_state_writes_lists_writes_since_the_last_state_entered() {
+        let dir = std::env::temp_dir().join(format!(
+            "automaton_journal_writes_{}",
+            std::process::id()
+        ));
+        let journal = Journal::open_at(&dir, "s").unwrap();
+
+        // Nothing written yet: an empty work record.
+        assert!(journal.current_state_writes().is_empty());
+
+        journal.record(&Event::StateEntered {
+            state: "comment".to_string(),
+        });
+        journal.record(&Event::ToolFile {
+            operation: "write",
+            path: "src/a.rs".to_string(),
+        });
+        journal.record(&Event::ToolFile {
+            operation: "read",
+            path: "src/b.rs".to_string(),
+        });
+        // A rewrite of an already-listed file collapses (first write order).
+        journal.record(&Event::ToolFile {
+            operation: "write",
+            path: "src/a.rs".to_string(),
+        });
+        journal.record(&Event::ToolFile {
+            operation: "write",
+            path: "src/c.rs".to_string(),
+        });
+        assert_eq!(
+            journal.current_state_writes(),
+            vec!["src/a.rs".to_string(), "src/c.rs".to_string()]
+        );
+
+        // Entering a state resets the work record.
+        journal.record(&Event::StateEntered {
+            state: "done".to_string(),
+        });
+        assert!(journal.current_state_writes().is_empty());
+        journal.record(&Event::ToolFile {
+            operation: "write",
+            path: "src/d.rs".to_string(),
+        });
+        assert_eq!(journal.current_state_writes(), vec!["src/d.rs".to_string()]);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -750,3 +750,50 @@ Note: the harness had to be reconstructed from the conversation record —
 `/tmp/opencode` was wiped a second time (the first loss being the
 pre-2026-12-14 pattern set); all 78 patterns pre-flighted clean against
 the current code before the round.
+
+## Post-stage — `check` gate: the analyst verifies the work against the written files (2026-12-15)
+
+Background: `manual-test/comment_every_line.toml` (v2) hardcoded the
+target languages twice — in the goal text (`.py`/`.c`/`.go`, `#`/`//`)
+and in the command gate's `find`. Run against the automaton repo
+(Rust), the model found no `.py/.c/.go` files, followed the tactic
+correctly, and falsely reported "no source files". User constraints:
+the tactic must be language-independent; the gate must apply to the
+result of the LLM's work, not to a searched file set; no search and no
+commands in gates; the gate must be present and its verifier must be
+the analyst LLM; the gate type must be named `check`.
+
+Design: a new gate type `check` — the transition declares a named
+criterion; at gate execution the analyst subagent (which has
+`read_file`) receives the goal, the criterion, the report, and — from
+the journal — the list of files the LLM wrote in the current state; it
+opens every written file and verifies the criterion against the actual
+contents. No shell, no repository search. A denial is the analyst's
+unmet list, routed through the existing gate machinery (retry_llm,
+attempt counting, ask_user escalation); a failed check is fail closed.
+The always-on report check stays: complementary — the work gate
+verifies the work, the report check verifies the report.
+
+Implementation: `Gate::Check { name, check }` (tactic.rs; validation
+rejects an empty check). `Journal::current_state_writes()`
+(journal.rs — `tool_file` write events since the last `state_entered`,
+deduplicated, reads excluded; same scoping as the MCP gate).
+gate.rs: `run_gate` gained `fsm` + `report` parameters and the `Check`
+arm; `check_gate_situation` (goal + criterion + write list + report);
+`describe_gate` arm; `check_denial` — factored with `report_denial`
+into the shared `verdict_denial` helper. analyst.rs: `check_work()`
+(open every listed file with read_file, verify the criterion; same
+ReportVerdict JSON format).
+
+Tactic `comment_every_line.toml` → v3: the command gate is gone; the
+goal was rewritten (each file's own single-line comment syntax — never
+"any marker counts"; the project's language is not assumed; the report
+must list every commented file); the transition declares the `check`
+gate `every_line_commented`.
+
+Tests: check-gate parsing + empty-check rejection (tactic.rs);
+`current_state_writes` scoping — reset on `state_entered`, reads
+excluded, duplicates collapse (journal.rs); `describe_gate` Check
+arm, `check_gate_situation` (all four blocks + the empty-list label),
+`check_denial` (verdict carried, fallback reason) (gate.rs); the
+shipped-tactics test validates the v3 file.
