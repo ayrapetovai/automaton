@@ -87,6 +87,7 @@ dependencies = [
  "clap",
  "dirs",
  "futures",
+ "libc",
  "pulldown-cmark",
  "reqwest",
  "serde",
