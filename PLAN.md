@@ -659,3 +659,62 @@ callers). New `ui.rs` test module: two tests covering both sides
   `tool_defs_offered_only_when_terminal`).
 - Suite: 193 unit tests green; clippy unchanged (13 pre-existing
   warnings).
+
+## Post-stage — external editor integration (TASK, 2026-12-15)
+
+Feature (user-confirmed decisions): while composing a message in the
+dialogue input, the user presses **Ctrl+E** and the current buffer is
+handed to the external text editor (`$EDITOR`); the edited content comes
+back into the input line. An explicit **`/edit`** command does the same
+(`/edit` opens an empty editor, `/edit <text>` prefills with the
+remainder; the edited text is submitted as the message, never re-scanned
+for commands).
+
+Decisions:
+1. Editor resolution: **`$EDITOR` only** — unset/empty is an error
+   ("no editor configured: set $EDITOR"); no `$VISUAL` precedence, no
+   fallback default. The value may contain arguments (`code --wait`) and
+   runs through a shell.
+2. Binding: **Ctrl+E only** (no F1/F2).
+3. **Empty buffer still opens the editor** (compose from scratch).
+4. `/edit` command included.
+5. **Press-immediate** Ctrl+E (user's choice): the dialogue input phase
+   becomes a **raw-mode line reader** (the current input is line-based
+   `Lines<BufReader<Stdin>>`, which cannot observe Ctrl+E before Enter).
+
+Design:
+- `src/input.rs`: `LineEditor` — a pure byte-fed state machine (printable
+  chars echo as complete UTF-8 arrives; Backspace/DEL erase one char
+  CJK-width-aware; Enter submits; Ctrl+D on empty = EOF; other control
+  bytes ignored; Ctrl+E yields an Edit action). `Input` — the TTY driver:
+  applies raw mode for the duration of one line read (ICANON/ECHO off,
+  ISIG kept so Ctrl+C still SIGINTs, VMIN=1/VTIME=0 for byte-at-a-time),
+  restores canonical mode around the editor invocation, redraws the
+  buffer after the editor returns (cursor-left by the old display width,
+  rewrite, erase-to-EOL). Non-TTY stdin (piped input) keeps the existing
+  cooked path — Ctrl+E is inert there by design.
+- Windows: no raw-mode implementation — the cooked fallback stays
+  (Ctrl+E inert); documented. (The platform claim is already a known
+  gap; this does not regress it.)
+- `src/editor.rs`: `resolve_editor()` (env, error when unset/empty);
+  `edit(cmd, prefill)` — temp file + spawn (single token without shell,
+  otherwise `sh -c` / `cmd /C`), wait, read back lossy, strip one
+  trailing newline, always remove the temp file; `edit_command(input)`
+  parses `/edit` with a word boundary (`/editx` is not the command).
+- ui.rs: `/edit` dispatch next to the other commands; the composed text
+  is pushed as the user message directly (no command re-scan).
+- New dependency: `libc` (unix target only) for termios.
+
+Key safety points: the terminal state is restored on every exit path
+(guard with Drop); cooked gate prompts run between input phases, and
+cooked reads are line-at-a-time at the kernel level, so the two readers
+never interleave buffered data.
+
+Tests: LineEditor state machine (echo/UTF-8 partials/backspace CJK/
+submit/Ctrl+E/Ctrl+D/replace/ignored controls); editor (resolve error,
+`cat` round-trip, trailing-newline strip, failure is an error, temp file
+cleanup, `/edit` parsing incl. the boundary); a pty smoke test via
+`script` with `EDITOR=cat`. Mutation patterns: editor fallback
+resurrected, failure swallowed, newline not stripped, temp file leaked,
+Ctrl+E ignored, EOF dropped, backspace pops a byte not a char, `/edit`
+boundary dropped.
