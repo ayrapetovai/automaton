@@ -660,7 +660,7 @@ callers). New `ui.rs` test module: two tests covering both sides
 - Suite: 193 unit tests green; clippy unchanged (13 pre-existing
   warnings).
 
-## Post-stage — external editor integration (TASK, 2026-12-15)
+## Post-stage — external editor integration (2026-12-15)
 
 Feature (user-confirmed decisions): while composing a message in the
 dialogue input, the user presses **Ctrl+E** and the current buffer is
@@ -718,3 +718,23 @@ cleanup, `/edit` parsing incl. the boundary); a pty smoke test via
 resurrected, failure swallowed, newline not stripped, temp file leaked,
 Ctrl+E ignored, EOF dropped, backspace pops a byte not a char, `/edit`
 boundary dropped.
+
+Result (commit `d6215e9`): implemented as designed — `src/input.rs`
+(`LineEditor` state machine, `Input` TTY driver, `RawGuard` termios
+guard), `src/editor.rs` (`resolve_editor`, `edit`/`edit_at`,
+`edit_command`), ui.rs integration (raw/cooked branch, `/edit`
+dispatch, `compose_in_editor`), `libc` on the unix target only.
+
+- Suite: **209 unit tests green** (16 new: 11 LineEditor — echo/UTF-8
+  partials/backspace CJK width/submit/Ctrl+E/Ctrl+D/replace/ignored
+  controls; 5 editor — `/edit` parsing incl. the boundary, `$EDITOR`
+  resolution, `cat` round-trip, failure is an error, temp-file cleanup
+  on success AND failure via the `edit_at` seam). Clippy at the
+  13-warning baseline.
+- **pty smoke test** (`script -qec` with `EDITOR=cat`): the full
+  press-immediate flow verified on a real TTY — raw echo, editor
+  handoff with terminal restore, width-aware redraw (`ESC[5D` + text +
+  `ESC[K`), submit, `/quit`.
+- One bug caught during development: the temp file leaked on a spawn
+  failure (removal happened after the read-back); fixed by removing it
+  on every exit path.

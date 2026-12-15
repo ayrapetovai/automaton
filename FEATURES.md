@@ -12,8 +12,14 @@ and the code itself.
 - Agentic loop: the model may call tools until it produces a plain answer;
   tool results are kept in the history and the protocol stays valid.
 - Slash commands: `/quit` (alias `/exit`), `/abort`, `/compact`,
-  `/gate mode auto|force_escalate|no_escalate`, `/gate override`,
+  `/edit`, `/gate mode auto|force_escalate|no_escalate`, `/gate override`,
   `/gate resume`. Ctrl-D (EOF) exits.
+- External editor integration: `Ctrl+E` (raw-mode input, TTY only) hands
+  the message being composed to `$EDITOR` — the edited text comes back
+  into the input line. `/edit` does the same explicitly: `/edit` opens an
+  empty editor, `/edit <text>` prefills, and the result is sent as the
+  message. `$EDITOR` unset/empty is an error (no fallback); piped stdin
+  keeps the cooked line input (Ctrl+E inert).
 - Subcommand: `automaton install <url|path>` — see §8.
 
 ## 2. OpenAI-compatible client
