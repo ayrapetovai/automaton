@@ -239,9 +239,10 @@ and the code itself.
   a test-suite gate.
 - Manual-test tactics (`manual-test/`): `fix_calc_bug.toml` (end-to-end
   proof that gates enforce real work: repro log, passing suite, mutation
-  report) and `comment_every_line.toml` (find+awk checker gate; goal
-  reformulated to report an empty project honestly instead of chasing
-  gates; `repo_root` input defaults to the start directory).
+  report) and `comment_every_line.toml` (a `check` gate: the analyst
+  verifies every line of the files the LLM wrote carries that language's
+  own single-line comment; the goal reports an empty project honestly
+  instead of chasing gates).
 
 ## 13. Platforms and distribution
 

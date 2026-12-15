@@ -204,18 +204,19 @@ the final `session_end`. This is the audit trail that the work really happened.
 
 ## Second manual test — comment every line
 
-`comment_every_line.toml` is a smaller, language-agnostic harness: one task
-state whose only transition out is gated by `every_line_commented` — a
-checker (plain `find` + `awk`, no scripting language needed) that scans
-every `.py` / `.c` / `.go` file under `repo_root` and requires a comment on
-each non-blank code line (`#` for Python, `//` for C/Go).
+`comment_every_line.toml` (v3) is a smaller, language-agnostic harness: one
+task state whose only transition out is gated by `every_line_commented` — a
+`check` gate. The analyst subagent (which has `read_file`) opens every file
+the LLM wrote in the state (the journal's work record) and verifies line by
+line that each non-blank code line carries that language's own single-line
+comment. No repository search, no shell commands: the gate checks the result
+of the LLM's work, in any language.
 
 The tactic never asks the model to create anything: the goal says to report
 an empty project instead of inventing files, so a run against a project
-without code finishes honestly instead of chasing gates. The `repo_root`
-input defaults to the directory automaton is started in, so no `--input` is
-needed when you start automaton inside the project; override it to point
-the tactic at another project:
+without code finishes honestly instead of chasing gates. It declares no
+inputs — the tactic works on the directory automaton was started in, so
+`cd` into the project first:
 
 ```bash
 cd /tmp/some-test-project && printf 'Comment every line of code in this project.\n' | \
@@ -226,13 +227,10 @@ cd /tmp/some-test-project && printf 'Comment every line of code in this project.
   --tactic /home/artem/code/automaton/manual-test/comment_every_line.toml
 ```
 
-The directory automaton starts in matters: with the default `repo_root`,
-the gate and the file tools work on exactly that directory.
-
-A passing run: the FSM enters `comment`, the model comments ~90 lines across
-five files, `state_done` is checked against the checker gate, and it reaches
-`done`. The work is verifiable after the fact — run the checker command from
-the tactic (it prints `uncommented: none` and exits 0) and diff each file
-against its pre-run copy with comments stripped: only comments were added.
-(There is no test gate by design: "the code is intact" rests on the goal's
-instructions, while the checker proves every line carries a comment.)
+A passing run: the FSM enters `comment`, the model comments every non-blank
+line of the project's source files, `state_done` is checked by the analyst
+against the written files, and it reaches `done`. The work is verifiable
+after the fact — diff each file against its pre-run copy: only comments were
+added. (There is no test gate by design: "the code is intact" rests on the
+goal's instructions, while the check gate proves every line carries its
+language's comment.)

@@ -127,11 +127,10 @@ to   = "done"
   # actual file contents. A denial carries the unmet list as correction.
   [[transition.gate]]
   type  = "check"
-  name  = "every_line_commented"
+  name  = "fix_is_minimal"
   check = """
-  Every non-blank line of code in every file the LLM wrote in this state
-  carries, on that same line, a single-line comment in the language's own
-  syntax. On any uncommented line, deny with the file:line list.
+  The change addresses the root cause of the bug with a minimal edit and
+  touches no unrelated code. Open every written file and verify.
   """
 
 # --- Gate semantics ---------------------------------------------------------

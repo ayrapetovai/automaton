@@ -13,9 +13,10 @@
 # report an empty project instead of inventing files, so a run against a
 # project without code finishes honestly instead of chasing gates.
 #
-# Inputs have defaults (TACTIC_FORMAT.md): repo_root is the directory
-# automaton was started in. Override it for another project:
-#   --input repo_root=<abs path>
+# The tactic declares no inputs: it works on the directory automaton was
+# started in (the file tools' cwd), so cd into the project first. Without
+# a command gate nothing resolves {inputs.*}, and the goal text never
+# sees input values.
 
 [tactic]
 id           = "comment_every_line"
@@ -24,11 +25,6 @@ title        = "Comment every line of code"
 description  = "Add a comment to every non-blank line of code in the project; the analyst confirms the work against the written files."
 applies_when = "The project's code should be documented line by line."
 entry        = "comment"
-
-[inputs.repo_root]
-type        = "path"
-default     = "."
-description = "Path to the project directory (holds the source files); defaults to the directory automaton was started in."
 
 [[state]]
 id    = "comment"

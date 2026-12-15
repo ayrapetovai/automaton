@@ -797,3 +797,31 @@ excluded, duplicates collapse (journal.rs); `describe_gate` Check
 arm, `check_gate_situation` (all four blocks + the empty-list label),
 `check_denial` (verdict carried, fallback reason) (gate.rs); the
 shipped-tactics test validates the v3 file.
+
+Review notes (2026-12-15, same day): the `repo_root` input was dropped
+from the v3 tactic — with the command gate gone, nothing resolves
+`{inputs.*}` and the goal text never sees input values, so the input
+(and the `--input repo_root=...` promise in the docs) was dead and
+misleading; the tactic works on the directory automaton was started in,
+`cd` first. `manual-test/README.md` and FEATURES.md were stale (they
+still described the find+awk checker) and were rewritten; the
+TACTIC_FORMAT.md check-gate example now fits its fix_bug scenario.
+
+Known limits, stated honestly: files edited via `run_command` do not
+appear in the journal's work record (run_command calls are not
+journaled — a pre-existing gap), so the check gate covers `write_file`
+work only; the always-on report check partially covers the rest (it
+reads files the report mentions). The verdict→outcome mapping inside
+the run_gate Check arm is async and not unit-testable without a client
+(same class as the llm-gate wiring); the denial construction is covered
+by unit tests and mutation patterns.
+
+Mutation round (2026-12-15): **88/88 killed, 0 survived, 0 invalid**
+(213 s) — the 78-pattern regression block plus 10 new patterns for the
+check gate (`check_gate_validation_dropped`,
+`journal_writes_reset_dropped`, `journal_writes_include_reads`,
+`journal_writes_dedup_dropped`, `check_gate_situation_omits_writes`,
+`check_gate_situation_omits_criterion`,
+`check_gate_situation_omits_goal`,
+`check_gate_situation_empty_label_dropped`,
+`describe_gate_check_mislabeled`, `verdict_denial_route_escalates`).
