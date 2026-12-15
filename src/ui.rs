@@ -8,8 +8,10 @@ use crate::analyst;
 use crate::catalog::Catalog;
 use crate::compaction;
 use crate::config::Config;
+use crate::editor;
 use crate::fsm::Fsm;
 use crate::gate::{self, GateDecision, GateState, LineReader, Mode};
+use crate::input::Input;
 use crate::journal::{self, Event, Journal};
 use crate::llm::client::Client;
 use crate::llm::types::{Message, ToolCall, ToolDef};
@@ -61,12 +63,22 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
         },
     };
     let mut proposed = false;
+    // The dialogue input: raw mode on a TTY (press-immediate Ctrl+E),
+    // the cooked line reader otherwise (piped input, Windows).
+    let mut dialogue = Input::new();
 
     loop {
         print!("> ");
         std::io::stdout().flush()?;
 
-        let Some(line) = lines.next_line().await? else {
+        let line = if dialogue.is_tty() {
+            // Raw mode: the reader echoes, handles Ctrl+E (the editor
+            // handoff) and prints the newline itself on submit.
+            dialogue.read_line_raw().await?
+        } else {
+            lines.next_line().await?
+        };
+        let Some(line) = line else {
             println!();
             break;
         };
@@ -89,9 +101,23 @@ pub async fn run(client: &Client, config: &Config, session: &mut Session) -> Res
             gate_command(command.trim(), session, &mut tactic_runtime);
             continue;
         }
+        // `/edit`: compose the message in $EDITOR; the result is sent as
+        // the user message verbatim — never re-scanned for commands.
+        let message = if let Some(prefill) = editor::edit_command(input) {
+            match compose_in_editor(&prefill).await {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    continue;
+                }
+            }
+        } else {
+            input.to_string()
+        };
 
         session.push(Message::User {
-            content: input.to_string(),
+            content: message,
         });
 
         // The first message starts the analyst proposal (once, and only when
@@ -404,6 +430,20 @@ fn abort(tactic: &mut Option<TacticRuntime>, session: &mut Session) {
         },
         None => eprintln!("no tactic is loaded"),
     }
+}
+
+/// Composes a message in `$EDITOR` (the `/edit` command): resolves the
+/// editor (an error when `$EDITOR` is unset), opens it with `prefill`,
+/// and returns the edited text — `None` when the result is empty, i.e.
+/// there is nothing to send.
+async fn compose_in_editor(prefill: &str) -> Result<Option<String>> {
+    let command = editor::resolve_editor()?;
+    let text = editor::edit(&command, prefill).await?;
+    Ok(if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    })
 }
 
 /// The manual compaction trigger (`/compact`, GRILLING step 2.1).
